@@ -2,7 +2,7 @@
 // الاستراتيجية: الشبكة أولًا (عشان أي تحديث للنظام يوصل فورًا)، والكاش احتياطي لو النت قطع.
 // مبيتدخلش في أي طلب خارجي (Firestore / الخطوط / المكتبات) — بيتعامل بس مع ملفات التطبيق نفسه.
 const CACHE = 'ziedane-system-v1';
-const CORE  = ['./', './index.html', './manifest.json', './icons/icon-192.png', './icons/icon-512.png'];
+const CORE  = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(CORE)).then(() => self.skipWaiting()));
