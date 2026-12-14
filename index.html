@@ -2228,11 +2228,15 @@ input.field-ok,select.field-ok{border-color:var(--green)!important;}
     <div id="page-annual-bonus" class="page">
       <div class="page-header">
         <div class="page-title">🎁 المكافأة السنوية</div>
-        <div class="page-sub">نسبة من المرتب الأساسي عن كل شهر اشتغله الموظف في السنة — الأساسي فقط (من غير عمولة أو كوارتر أو بدلات)</div>
+        <div class="page-sub" id="ab-sub"></div>
         <div class="page-actions">
           <button class="btn-green" onclick="exportAnnualBonusExcel()">📤 تصدير Excel</button>
           <button class="btn-ghost" onclick="printAnnualBonus()">🖨 طباعة</button>
         </div>
+      </div>
+      <div style="display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap;">
+        <button id="ab-tab-main"  class="btn-sm" onclick="abSetKind('main')">🎁 المكافأة (الإجمالي − البدلات)</button>
+        <button id="ab-tab-allow" class="btn-sm" onclick="abSetKind('allow')">📎 ملحق البدلات</button>
       </div>
       <div class="card" style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
         <div>
@@ -2240,7 +2244,7 @@ input.field-ok,select.field-ok{border-color:var(--green)!important;}
           <select id="ab-year" onchange="renderAnnualBonus()"></select>
         </div>
         <div>
-          <label style="font-size:12px;color:var(--ink3);font-weight:700;display:block;margin-bottom:4px;">نسبة المكافأة %</label>
+          <label style="font-size:12px;color:var(--ink3);font-weight:700;display:block;margin-bottom:4px;">النسبة %</label>
           <input type="number" id="ab-pct" min="0" max="100" step="0.5" style="width:90px;" onchange="abSetPct()">
         </div>
         <div>
@@ -10735,12 +10739,16 @@ const MOTIVATIONAL_QUOTES=[
 ];
 
 // ══════════════════════════════════════════════════════════
-// 🎁 المكافأة السنوية
-//   المكافأة = مجموع (المرتب الأساسي × النسبة%) عن كل شهر الموظف اشتغله في السنة.
-//   "الأساسي" = حقل basic بس: من غير بدل شركة/وظيفة/تمثيل ولا عمولة ولا كوارتر ولا أوفرتايم، وقبل الضرايب والتأمينات.
-//   شهر مفيهوش مرتب أساسي (صفر أو مفيش صف) = الموظف ما اشتغلوش، فمش بيتحسب.
+// 🎁 المكافأة السنوية + ملحق البدلات
+//   وعاء المكافأة (لكل شهر) = إجمالي الراتب (نفس رقم "إجمالي الراتب" في القسيمة) − البدلات الإضافية.
+//   المكافأة = مجموع (الوعاء × النسبة%) عن كل شهر اشتغله الموظف في السنة.
+//     مثال: 9,865 − 2,000 = 7,865 ← 786.50 (عند 10%)
+//   ملحق البدلات: نفس المعادلة على "البدلات الإضافية" (extra) لوحدها — 2,000 ← 200.00.
+//   "البدلات" هنا = بند بدلات إضافية بس. بدل الشركة/الوظيفة/أخرى/التمثيل جوه الإجمالي وبيتحسب عليهم.
+//   مفيهمش عمولة ولا كوارتر ولا أوفرتايم. شهر وعاؤه صفر (أو مفيش صف) مش بيتحسب.
 //   كل شهر بيتقرّب لأقرب قرش، والإجمالي = مجموع الشهور الظاهرة (عشان الأرقام تتجمع قدام العين).
 // ══════════════════════════════════════════════════════════
+let _abKind = 'main';   // 'main' = المكافأة (الإجمالي − البدلات) | 'allow' = ملحق البدلات
 function abPct(){
   const v = Number(state.company?.annualBonusPct);
   return (Number.isFinite(v) && v>=0 && v<=100) ? v : 10;
@@ -10749,34 +10757,46 @@ function abYears(){
   const ys = new Set(Object.keys(state.payroll||{}).map(k=>k.slice(0,4)).filter(y=>/^\d{4}$/.test(y)));
   return [...ys].sort().reverse();
 }
-function annualBonusCalc(year, pct){
+function abAmounts(r){
+  const row = r || {};
+  const c = calcPrRow(row);
+  const r2 = x => Math.round((Number(x)||0)*100)/100;
+  const gross = r2(c.total), extra = r2(row.extra);
+  return { gross, extra, base: r2(gross - extra) };
+}
+function annualBonusCalc(year, pct, kind){
+  const mode = kind==='allow' ? 'allow' : 'main';
   const keys = Object.keys(state.payroll||{}).filter(k=>k.startsWith(year+'-')).sort();
   const byEmp = new Map();
-  keys.forEach(k=>{
+  keys.forEach(key=>{
     const seen = new Set();
-    (state.payroll[k]||[]).forEach(r=>{
+    (state.payroll[key]||[]).forEach(r=>{
       const n = Number(r.empCode); const code = Number.isNaN(n) ? r.empCode : n;
-      const basic = Number(r.basic)||0;
-      if(basic<=0 || seen.has(code)) return;            // مفيش أساسي = ما اشتغلش، والصف المكرر بيتعد مرة واحدة
+      if(seen.has(code)) return;                         // الصف المكرر بيتعد مرة واحدة
       seen.add(code);
-      const bonus = Math.round(basic*pct)/100;
+      const a = abAmounts(r);
+      const base = mode==='allow' ? a.extra : a.base;
+      if(!(base>0)) return;                              // وعاء صفر = مفيش حاجة تتحسب الشهر ده
+      const bonus = Math.round(base*pct)/100;
       let e = byEmp.get(code);
-      if(!e){ e = {code, months:{}, n:0, totalBasic:0, bonus:0, estimated:false}; byEmp.set(code,e); }
-      const real = state.importedMonths.has(k);
-      e.months[k] = {basic, bonus, real};
-      e.n++; e.totalBasic += basic; e.bonus += bonus; if(!real) e.estimated = true;
+      if(!e){ e = {code, months:{}, n:0, totalGross:0, totalExtra:0, totalBase:0, bonus:0, estimated:false}; byEmp.set(code,e); }
+      const real = state.importedMonths.has(key);
+      e.months[key] = {gross:a.gross, extra:a.extra, base, bonus, real};
+      e.n++; e.totalGross += a.gross; e.totalExtra += a.extra; e.totalBase += base; e.bonus += bonus;
+      if(!real) e.estimated = true;
     });
   });
+  const r2 = x => Math.round(x*100)/100;
   const rows = [...byEmp.values()].map(e=>{
     const emp = empObj(e.code);
     const dept = emp ? state.departments.find(d=>d.id===emp.deptId) : null;
     return { ...e,
-      totalBasic: Math.round(e.totalBasic*100)/100, bonus: Math.round(e.bonus*100)/100,
+      totalGross:r2(e.totalGross), totalExtra:r2(e.totalExtra), totalBase:r2(e.totalBase), bonus:r2(e.bonus),
       name: emp?.name || `كود ${e.code} (غير موجود)`, deptId: emp?.deptId || '', deptName: dept?.name || '—',
       active: !!emp && emp.status!=='terminated' && emp.status!=='inactive' };
   });
   rows.sort((a,b)=>String(a.name).localeCompare(String(b.name),'ar'));
-  return { rows, months: keys };
+  return { rows, months: keys, kind: mode };
 }
 function abFilter(rows, opt){
   const o = opt || {};
@@ -10787,14 +10807,16 @@ function abFilter(rows, opt){
     (!qq || String(r.name).toLowerCase().includes(qq) || String(r.code).includes(qq)));
 }
 function abCurrentRows(){
-  const year = gid('ab-year')?.value, pct = abPct();
-  const calc = annualBonusCalc(year, pct);
-  return { year, pct, calc, rows: abFilter(calc.rows, { dept: gid('ab-dept')?.value||'all', currentOnly: !!gid('ab-current')?.checked, q: gid('ab-search')?.value||'' }) };
+  const year = gid('ab-year')?.value, pct = abPct(), kind = _abKind;
+  const calc = annualBonusCalc(year, pct, kind);
+  return { year, pct, kind, calc, rows: abFilter(calc.rows, { dept: gid('ab-dept')?.value||'all', currentOnly: !!gid('ab-current')?.checked, q: gid('ab-search')?.value||'' }) };
 }
-function abExportRows(rows, year, pct){
+function abExportRows(rows, year, pct, kind){
   return rows.map(r=>{
-    const o = {'الكود':r.code, 'الاسم':r.name, 'القسم':r.deptName, 'الحالة': r.active?'على رأس العمل':'منتهي/موقوف',
-               'عدد الشهور':r.n, 'إجمالي المرتب الأساسي':r.totalBasic, 'النسبة %':pct, 'المكافأة':r.bonus};
+    const o = {'الكود':r.code, 'الاسم':r.name, 'القسم':r.deptName, 'الحالة': r.active?'على رأس العمل':'منتهي/موقوف', 'عدد الشهور':r.n};
+    if(kind==='allow'){ o['إجمالي البدلات'] = r.totalBase; }
+    else { o['إجمالي الراتب'] = r.totalGross; o['إجمالي البدلات'] = r.totalExtra; o['الوعاء (الإجمالي − البدلات)'] = r.totalBase; }
+    o['النسبة %'] = pct; o['المكافأة'] = r.bonus;
     MONTHS_SHORT.forEach((mn,i)=>{ const m = r.months[`${year}-${String(i+1).padStart(2,'0')}`]; o[mn] = m ? m.bonus : ''; });
     return o;
   });
@@ -10808,6 +10830,10 @@ function abSetPct(){
   logEdit('تعديل','نسبة المكافأة السنوية','المكافأة السنوية',`من ${old}% إلى ${v}%`);
   renderAnnualBonus(); toast('✅ تم حفظ النسبة');
 }
+function abSetKind(kind){
+  _abKind = kind==='allow' ? 'allow' : 'main';
+  renderAnnualBonus();
+}
 function renderAnnualBonus(){
   if(!gid('ab-year')) return;
   const years = abYears(), defYear = String(state.company.year || new Date().getFullYear());
@@ -10815,24 +10841,37 @@ function renderAnnualBonus(){
   const list = years.length ? years : [defYear];
   ysel.innerHTML = list.map(y=>`<option value="${y}">${y}</option>`).join('');
   ysel.value = list.includes(prev) ? prev : (list.includes(defYear) ? defYear : list[0]);
-  const pct = abPct();
+  const pct = abPct(), allow = _abKind==='allow';
   if(document.activeElement !== gid('ab-pct')) gid('ab-pct').value = pct;
   const dsel = gid('ab-dept'), dprev = dsel.value || 'all';
   dsel.innerHTML = `<option value="all">كل الأقسام</option>` + (state.departments||[]).map(d=>`<option value="${escapeHTML(d.id)}">${escapeHTML(d.name)}</option>`).join('');
   dsel.value = [...dsel.options].some(o=>o.value===dprev) ? dprev : 'all';
 
-  gid('ab-formula').innerHTML = `<b>المعادلة:</b> المكافأة = مجموع (المرتب الأساسي × ${pct}%) عن كل شهر الموظف اشتغله في ${ysel.value}.
-    <span style="color:var(--ink3);">مثال: أساسي 10,000 ← ${fmt(10000*pct/100,2)} في الشهر، وأساسي 11,000 ← ${fmt(11000*pct/100,2)} — وبتتجمّع على الشهور اللي اشتغلها. الأساسي بس، من غير عمولة ولا كوارتر ولا بدلات.</span>`;
+  const on = 'background:var(--accent);color:#fff;border-color:var(--accent);';
+  if(gid('ab-tab-main'))  gid('ab-tab-main').style.cssText  = allow ? '' : on;
+  if(gid('ab-tab-allow')) gid('ab-tab-allow').style.cssText = allow ? on : '';
+  gid('ab-sub').textContent = allow
+    ? 'ملحق: نفس معادلة المكافأة على البدلات الإضافية لوحدها'
+    : 'نسبة من (إجمالي الراتب − البدلات الإضافية) عن كل شهر اشتغله الموظف في السنة';
+  gid('ab-formula').innerHTML = allow
+    ? `<b>المعادلة:</b> الملحق = مجموع (البدلات الإضافية × ${pct}%) عن كل شهر في ${ysel.value}.
+       <span style="color:var(--ink3);">مثال: بدلات إضافية 2,000 ← ${fmt(2000*pct/100,2)} في الشهر. الشهر اللي مفيهوش بدلات إضافية مش بيتحسب. (بدل الشركة والوظيفة والتمثيل وأخرى جوه المكافأة الأساسية مش هنا.)</span>`
+    : `<b>المعادلة:</b> المكافأة = مجموع ((إجمالي الراتب − البدلات الإضافية) × ${pct}%) عن كل شهر الموظف اشتغله في ${ysel.value}.
+       <span style="color:var(--ink3);">مثال: 9,865 − 2,000 = 7,865 ← ${fmt(7865*pct/100,2)} في الشهر. "إجمالي الراتب" هو نفس الرقم في قسيمة الراتب، والبدلات الإضافية بتتشال منه وبتتحسب في تبويب "ملحق البدلات". من غير عمولة ولا كوارتر.</span>`;
 
   const { rows, calc } = abCurrentRows();
-  const totBasic = rows.reduce((a,r)=>a+r.totalBasic,0), totBonus = Math.round(rows.reduce((a,r)=>a+r.bonus,0)*100)/100;
+  const totGross = rows.reduce((a,r)=>a+r.totalGross,0), totExtra = rows.reduce((a,r)=>a+r.totalExtra,0);
+  const totBase = rows.reduce((a,r)=>a+r.totalBase,0), totBonus = Math.round(rows.reduce((a,r)=>a+r.bonus,0)*100)/100;
   gid('ab-stats').innerHTML = `
     <div class="stat s-blue"><div class="stat-icon">👥</div><div class="stat-val">${rows.length}</div><div class="stat-lbl">موظفون مستحقون</div><div class="stat-sub">${calc.months.length} شهر رواتب في ${ysel.value}</div></div>
-    <div class="stat s-amber"><div class="stat-icon">💼</div><div class="stat-val" style="font-size:15px;">${fmt(totBasic,2)}</div><div class="stat-lbl">إجمالي المرتب الأساسي</div></div>
-    <div class="stat s-green"><div class="stat-icon">🎁</div><div class="stat-val" style="font-size:15px;">${fmt(totBonus,2)}</div><div class="stat-lbl">إجمالي المكافأة (${pct}%)</div></div>
-    <div class="stat s-purple"><div class="stat-icon">📊</div><div class="stat-val" style="font-size:15px;">${fmt(rows.length?totBonus/rows.length:0,2)}</div><div class="stat-lbl">متوسط المكافأة / موظف</div></div>`;
+    <div class="stat s-amber"><div class="stat-icon">💼</div><div class="stat-val" style="font-size:15px;">${fmt(totBase,2)}</div><div class="stat-lbl">${allow?'إجمالي البدلات الإضافية':'إجمالي الوعاء (الإجمالي − البدلات)'}</div></div>
+    <div class="stat s-green"><div class="stat-icon">${allow?'📎':'🎁'}</div><div class="stat-val" style="font-size:15px;">${fmt(totBonus,2)}</div><div class="stat-lbl">${allow?'إجمالي الملحق':'إجمالي المكافأة'} (${pct}%)</div></div>
+    <div class="stat s-purple"><div class="stat-icon">📊</div><div class="stat-val" style="font-size:15px;">${fmt(rows.length?totBonus/rows.length:0,2)}</div><div class="stat-lbl">متوسط / موظف</div></div>`;
 
-  gid('ab-thead').innerHTML = `<tr><th>م</th><th>الكود</th><th>الاسم</th><th>القسم</th><th>الحالة</th><th>عدد الشهور</th><th>إجمالي الأساسي</th><th>المكافأة</th><th></th></tr>`;
+  const cols = allow ? 9 : 11;
+  gid('ab-thead').innerHTML = allow
+    ? `<tr><th>م</th><th>الكود</th><th>الاسم</th><th>القسم</th><th>الحالة</th><th>عدد الشهور</th><th>إجمالي البدلات</th><th>الملحق</th><th></th></tr>`
+    : `<tr><th>م</th><th>الكود</th><th>الاسم</th><th>القسم</th><th>الحالة</th><th>عدد الشهور</th><th>إجمالي الراتب</th><th>البدلات</th><th>الوعاء</th><th>المكافأة</th><th></th></tr>`;
   gid('ab-tbody').innerHTML = rows.length ? rows.map((r,i)=>`<tr>
       <td style="color:var(--ink3);">${i+1}</td>
       <td class="mono" style="color:var(--accent);font-size:12px;">${escapeHTML(String(r.code))}</td>
@@ -10840,75 +10879,96 @@ function renderAnnualBonus(){
       <td style="font-size:12px;color:var(--ink2);">${escapeHTML(r.deptName)}</td>
       <td>${r.active?'<span class="badge bv">على رأس العمل</span>':'<span class="badge br">منتهي/موقوف</span>'}</td>
       <td class="mono">${r.n}</td>
-      <td class="mono">${fmt(r.totalBasic,2)}</td>
+      ${allow ? `<td class="mono">${fmt(r.totalBase,2)}</td>`
+              : `<td class="mono">${fmt(r.totalGross,2)}</td><td class="mono" style="color:var(--ink3);">${fmt(r.totalExtra,2)}</td><td class="mono">${fmt(r.totalBase,2)}</td>`}
       <td class="mono" style="font-weight:800;color:var(--green);">${fmt(r.bonus,2)}</td>
       <td><button class="btn-sm" data-code="${escapeHTML(String(r.code))}" onclick="showBonusDetail(this.dataset.code)">تفاصيل</button></td>
     </tr>`).join('')
-    : `<tr><td colspan="9"><div class="empty"><div class="empty-icon">🎁</div><div class="empty-title">لا توجد رواتب مرفوعة لسنة ${ysel.value}</div><div class="empty-sub">ارفع كشوف الرواتب أولاً</div></div></td></tr>`;
-  gid('ab-tfoot').innerHTML = rows.length ? `<tr><td colspan="6" style="text-align:center;font-weight:700;">الإجمالي (${rows.length} موظف)</td>
-      <td class="mono" style="font-weight:700;">${fmt(totBasic,2)}</td>
-      <td class="mono" style="font-weight:800;color:var(--green);font-size:14px;">${fmt(totBonus,2)}</td><td></td></tr>
-    <tr><td colspan="9" style="font-size:11px;color:var(--ink4);padding:6px 14px;">✦ = الموظف عنده شهور رواتب مش مستوردة (تقديرية) — راجعها قبل الصرف</td></tr>` : '';
+    : `<tr><td colspan="${cols}"><div class="empty"><div class="empty-icon">${allow?'📎':'🎁'}</div><div class="empty-title">لا توجد بيانات لسنة ${ysel.value}</div><div class="empty-sub">${allow?'مفيش بدلات إضافية في رواتب السنة دي':'ارفع كشوف الرواتب أولاً'}</div></div></td></tr>`;
+  gid('ab-tfoot').innerHTML = rows.length
+    ? `<tr><td colspan="6" style="text-align:center;font-weight:700;">الإجمالي (${rows.length} موظف)</td>
+        ${allow ? `<td class="mono" style="font-weight:700;">${fmt(totBase,2)}</td>`
+                : `<td class="mono" style="font-weight:700;">${fmt(totGross,2)}</td><td class="mono" style="font-weight:700;color:var(--ink3);">${fmt(totExtra,2)}</td><td class="mono" style="font-weight:700;">${fmt(totBase,2)}</td>`}
+        <td class="mono" style="font-weight:800;color:var(--green);font-size:14px;">${fmt(totBonus,2)}</td><td></td></tr>
+       <tr><td colspan="${cols}" style="font-size:11px;color:var(--ink4);padding:6px 14px;">✦ = الموظف عنده شهور رواتب مش مستوردة (تقديرية) — راجعها قبل الصرف</td></tr>` : '';
 }
 function showBonusDetail(code){
-  const { year, pct, calc } = abCurrentRows();
+  const { year, pct, kind, calc } = abCurrentRows();
+  const allow = kind==='allow';
   const r = calc.rows.find(x=>String(x.code)===String(code));
   if(!r) return;
+  const flag = m => m.real ? '' : '<span style="color:var(--amber);" title="شهر غير مستورد (تقديري)">✦</span>';
   const body = MONTHS_SHORT.map((mn,i)=>{
     const key = `${year}-${String(i+1).padStart(2,'0')}`, m = r.months[key];
-    return m ? `<tr><td>${mn}</td><td class="mono">${fmt(m.basic,2)}</td><td class="mono" style="color:var(--green);font-weight:700;">${fmt(m.bonus,2)}</td><td>${m.real?'':'<span style="color:var(--amber);" title="شهر غير مستورد (تقديري)">✦</span>'}</td></tr>`
-             : `<tr style="color:var(--ink4);"><td>${mn}</td><td colspan="3" style="font-size:12px;">مفيش مرتب — مش بيتحسب</td></tr>`;
+    if(!m) return `<tr style="color:var(--ink4);"><td>${mn}</td><td colspan="${allow?3:5}" style="font-size:12px;">${allow?'مفيش بدلات إضافية — مش بيتحسب':'مفيش مرتب — مش بيتحسب'}</td></tr>`;
+    return allow
+      ? `<tr><td>${mn}</td><td class="mono">${fmt(m.extra,2)}</td><td class="mono" style="color:var(--green);font-weight:700;">${fmt(m.bonus,2)}</td><td>${flag(m)}</td></tr>`
+      : `<tr><td>${mn}</td><td class="mono">${fmt(m.gross,2)}</td><td class="mono" style="color:var(--ink3);">− ${fmt(m.extra,2)}</td><td class="mono">${fmt(m.base,2)}</td><td class="mono" style="color:var(--green);font-weight:700;">${fmt(m.bonus,2)}</td><td>${flag(m)}</td></tr>`;
   }).join('');
+  const head = allow
+    ? `<tr><th>الشهر</th><th>بدلات إضافية</th><th>${pct}%</th><th></th></tr>`
+    : `<tr><th>الشهر</th><th>إجمالي الراتب</th><th>− البدلات</th><th>الوعاء</th><th>${pct}%</th><th></th></tr>`;
+  const foot = allow
+    ? `<tr><td style="font-weight:700;">الإجمالي (${r.n} شهر)</td><td class="mono" style="font-weight:700;">${fmt(r.totalBase,2)}</td><td class="mono" style="font-weight:800;color:var(--green);">${fmt(r.bonus,2)}</td><td></td></tr>`
+    : `<tr><td style="font-weight:700;">الإجمالي (${r.n} شهر)</td><td class="mono" style="font-weight:700;">${fmt(r.totalGross,2)}</td><td class="mono" style="font-weight:700;">− ${fmt(r.totalExtra,2)}</td><td class="mono" style="font-weight:700;">${fmt(r.totalBase,2)}</td><td class="mono" style="font-weight:800;color:var(--green);">${fmt(r.bonus,2)}</td><td></td></tr>`;
   gid('ab-modal')?.remove();
   const modal = document.createElement('div');
   modal.className = 'overlay'; modal.id = 'ab-modal';
   modal.onclick = ev=>{ if(ev.target===modal) modal.remove(); };
   modal.innerHTML = `
-    <div class="modal" style="max-width:480px;width:95%;">
+    <div class="modal" style="max-width:${allow?480:620}px;width:95%;">
       <div class="modal-header">
-        <div class="modal-title">🎁 مكافأة ${escapeHTML(r.name)} — ${year}</div>
+        <div class="modal-title">${allow?'📎 ملحق البدلات':'🎁 المكافأة'} — ${escapeHTML(r.name)} — ${year}</div>
         <button class="modal-close" onclick="gid('ab-modal').remove()">✕</button>
       </div>
       <div class="modal-body">
         <div class="tbl-wrap"><table>
-          <thead><tr><th>الشهر</th><th>المرتب الأساسي</th><th>${pct}%</th><th></th></tr></thead>
+          <thead>${head}</thead>
           <tbody>${body}</tbody>
-          <tfoot><tr><td style="font-weight:700;">الإجمالي (${r.n} شهر)</td><td class="mono" style="font-weight:700;">${fmt(r.totalBasic,2)}</td><td class="mono" style="font-weight:800;color:var(--green);">${fmt(r.bonus,2)}</td><td></td></tr></tfoot>
+          <tfoot>${foot}</tfoot>
         </table></div>
       </div>
     </div>`;
   document.body.appendChild(modal);
 }
 function exportAnnualBonusExcel(){
-  const { rows, year, pct } = abCurrentRows();
+  const { rows, year, pct, kind } = abCurrentRows();
   if(!rows.length){ alert('لا توجد بيانات للتصدير'); return; }
   if(typeof XLSX==='undefined'){ toast('مكتبة XLSX غير محملة','error'); return; }
-  const data = abExportRows(rows, year, pct);
+  const data = abExportRows(rows, year, pct, kind);
   const ws = XLSX.utils.json_to_sheet(data);
-  ws['!cols'] = Object.keys(data[0]).map(()=>({wch:14}));
+  ws['!cols'] = Object.keys(data[0]).map(()=>({wch:15}));
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, `المكافأة السنوية ${year}`);
-  XLSX.writeFile(wb, `annual_bonus_${year}.xlsx`);
+  XLSX.utils.book_append_sheet(wb, ws, kind==='allow' ? `ملحق البدلات ${year}` : `المكافأة السنوية ${year}`);
+  XLSX.writeFile(wb, kind==='allow' ? `annual_bonus_allowances_${year}.xlsx` : `annual_bonus_${year}.xlsx`);
 }
 function printAnnualBonus(){
-  const { rows, year, pct } = abCurrentRows();
+  const { rows, year, pct, kind } = abCurrentRows();
   if(!rows.length){ alert('لا توجد بيانات'); return; }
-  const co = state.company;
-  const totBasic = rows.reduce((a,r)=>a+r.totalBasic,0), totBonus = Math.round(rows.reduce((a,r)=>a+r.bonus,0)*100)/100;
+  const allow = kind==='allow', co = state.company;
+  const totGross = rows.reduce((a,r)=>a+r.totalGross,0), totExtra = rows.reduce((a,r)=>a+r.totalExtra,0), totBase = rows.reduce((a,r)=>a+r.totalBase,0);
+  const totBonus = Math.round(rows.reduce((a,r)=>a+r.bonus,0)*100)/100;
   const w = window.open('','_blank','width=1000,height=800');
   if(!w){ toast('افتح النوافذ المنبثقة (popups) للمتصفح','error'); return; }
+  const th = allow ? '<th>إجمالي البدلات</th><th>الملحق</th>' : '<th>إجمالي الراتب</th><th>البدلات</th><th>الوعاء</th><th>المكافأة</th>';
+  const tds = r => allow ? `<td class="n">${fmt(r.totalBase,2)}</td><td class="n"><b>${fmt(r.bonus,2)}</b></td>`
+    : `<td class="n">${fmt(r.totalGross,2)}</td><td class="n">${fmt(r.totalExtra,2)}</td><td class="n">${fmt(r.totalBase,2)}</td><td class="n"><b>${fmt(r.bonus,2)}</b></td>`;
+  const tfoot = allow ? `<td class="n">${fmt(totBase,2)}</td><td class="n">${fmt(totBonus,2)}</td>`
+    : `<td class="n">${fmt(totGross,2)}</td><td class="n">${fmt(totExtra,2)}</td><td class="n">${fmt(totBase,2)}</td><td class="n">${fmt(totBonus,2)}</td>`;
+  const title = allow ? `ملحق البدلات ${year} — ${pct}% من البدلات الإضافية عن كل شهر`
+                      : `المكافأة السنوية ${year} — ${pct}% من (إجمالي الراتب − البدلات الإضافية) عن كل شهر عمل`;
   w.document.write(`<!DOCTYPE html><html dir="rtl"><head><meta charset="UTF-8"/>
     <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet"/>
     <style>*{box-sizing:border-box;margin:0;padding:0;}body{font-family:Tajawal,sans-serif;direction:rtl;padding:10mm;font-size:12px;color:#0d0d0f;}
     h2{text-align:center;margin-bottom:4px;font-size:18px;}h3{text-align:center;color:#555;margin-bottom:12px;font-size:13px;font-weight:500;}
     table{width:100%;border-collapse:collapse;}th,td{border:1px solid #ccc;padding:5px 8px;text-align:right;}
     th{background:#0f3d2e;color:#fff;}tfoot td{font-weight:800;background:#eef6f1;}.n{font-family:'Courier New',monospace;direction:ltr;text-align:left;}
-    @media print{@page{size:A4;margin:8mm;}}</style></head><body>
+    @media print{@page{size:A4 landscape;margin:8mm;}}</style></head><body>
     <h2>${escapeHTML(co.name||'Ziedane HR')}</h2>
-    <h3>المكافأة السنوية ${year} — ${pct}% من المرتب الأساسي عن كل شهر عمل</h3>
-    <table><thead><tr><th>م</th><th>الكود</th><th>الاسم</th><th>القسم</th><th>عدد الشهور</th><th>إجمالي الأساسي</th><th>المكافأة</th></tr></thead>
-    <tbody>${rows.map((r,i)=>`<tr><td>${i+1}</td><td>${escapeHTML(String(r.code))}</td><td>${escapeHTML(r.name)}</td><td>${escapeHTML(r.deptName)}</td><td class="n">${r.n}</td><td class="n">${fmt(r.totalBasic,2)}</td><td class="n"><b>${fmt(r.bonus,2)}</b></td></tr>`).join('')}</tbody>
-    <tfoot><tr><td colspan="5">الإجمالي (${rows.length} موظف)</td><td class="n">${fmt(totBasic,2)}</td><td class="n">${fmt(totBonus,2)}</td></tr></tfoot></table>
+    <h3>${title}</h3>
+    <table><thead><tr><th>م</th><th>الكود</th><th>الاسم</th><th>القسم</th><th>عدد الشهور</th>${th}</tr></thead>
+    <tbody>${rows.map((r,i)=>`<tr><td>${i+1}</td><td>${escapeHTML(String(r.code))}</td><td>${escapeHTML(r.name)}</td><td>${escapeHTML(r.deptName)}</td><td class="n">${r.n}</td>${tds(r)}</tr>`).join('')}</tbody>
+    <tfoot><tr><td colspan="5">الإجمالي (${rows.length} موظف)</td>${tfoot}</tr></tfoot></table>
     </body></html>`);
   w.document.close();
   w.onload = ()=>{ w.focus(); w.print(); };
