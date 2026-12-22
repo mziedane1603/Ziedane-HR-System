@@ -17762,6 +17762,42 @@ function exportAuditLog(){
 // ══════════════════════════════════════════════════════════════════
 // 🤖 نصائح البيع الذكية — تحليل بالذكاء الاصطناعي
 // ══════════════════════════════════════════════════════════════════
+// نصائح البيع بقواعد حسابية (من غير ذكاء اصطناعي ولا إنترنت)
+function buildSalesTips(recs){
+  const num = v => parseFloat(v)||0;
+  const sum = (a,k) => a.reduce((t,r)=>t+num(r[k]),0);
+  const pct = (a,t) => t>0 ? a/t*100 : null;
+  const f = n => Math.round(n).toLocaleString('en-US');
+  const act = sum(recs,'salesActual'), tgt = sum(recs,'salesTarget'), all = pct(act,tgt);
+  const cities = [...new Set(recs.map(r=>r.cityName))].map(name=>{
+    const c = recs.filter(r=>r.cityName===name), a = sum(c,'salesActual'), t = sum(c,'salesTarget');
+    return {name:escapeHTML(name), a, t, p:pct(a,t), cust:pct(sum(c,'custActual'),sum(c,'custTarget'))};
+  }).filter(c=>c.p!==null).sort((x,y)=>y.p-x.p);
+  const insights = [];
+  const add = (type,title,body) => insights.push({type,title,body});
+  let topAction = 'استمروا على نفس الخطة وراجعوا الأرقام كل أسبوع.';
+  if(cities.length){
+    const best = cities[0], worst = cities[cities.length-1];
+    add(best.p>=100?'success':'tip', 'أعلى مدينة: '+best.name, `حققت ${best.p.toFixed(1)}% من الهدف. اعرفوا إيه اللي بيعملوه وطبّقوه في باقي المدن.`);
+    if(worst!==best && worst.p<100){
+      add(worst.p<70?'danger':'warning', 'أضعف مدينة: '+worst.name, `حققت ${worst.p.toFixed(1)}%، وناقصها ${f(worst.t-worst.a)} جنيه عن الهدف.`);
+      topAction = `مراجعة خطة ${worst.name} وتحديد أهم أسباب النقص.`;
+    }
+  }
+  const months = [...new Set(recs.map(r=>r.month))].sort();
+  if(months.length>1){
+    const [prev,last] = months.slice(-2).map(m=>sum(recs.filter(r=>r.month===m),'salesActual'));
+    if(prev>0){
+      const d = (last-prev)/prev*100;
+      add(d>=0?'success':'warning', d>=0?'المبيعات زادت':'المبيعات قلّت', `آخر شهر مقارنة باللي قبله: ${d>=0?'زيادة':'نقص'} ${Math.abs(d).toFixed(1)}%.`);
+    }
+  }
+  const lowCust = cities.filter(c=>c.cust!==null && c.cust<80).map(c=>c.name);
+  if(lowCust.length) add('tip','عدد العملاء أقل من الهدف', `في: ${lowCust.join('، ')} (أقل من 80%). زوّدوا الزيارات وتابعوا العملاء المتوقفين.`);
+  const summary = all===null ? 'مفيش هدف مبيعات مسجل للفترة دي.' : `إجمالي المبيعات ${f(act)} جنيه من هدف ${f(tgt)} (${all.toFixed(1)}%).`;
+  return {summary, insights, topAction};
+}
+
 async function generateSalesTips(){
   const btn = gid('tips-btn');
   const container = gid('sales-tips-container');
@@ -17814,27 +17850,7 @@ ${cityStats.map((c,i)=>`${i+1}. ${c.cityName}: مبيعات ${Number(c.totalSale
   </div>`;
 
   try{
-    const res = await fetch('https://api.anthropic.com/v1/messages',{
-      method:'POST',
-      headers:{'Content-Type':'application/json','x-api-key':window._nourKey||'','anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
-      body:JSON.stringify({
-        model:'claude-sonnet-4-6',
-        max_tokens:1200,
-        system:`أنت مستشار مبيعات خبير لشركات أدوية في مصر. تحلل بيانات المبيعات الشهرية وتقدم نصائح عملية قابلة للتطبيق. ردك دائماً باللغة العربية، مباشر وعملي. استخدم هذا التنسيق الصارم:
-رد بـ JSON فقط بدون أي نص خارجه:
-{"insights":[{"title":"...","body":"...","type":"success|warning|danger|tip"}],"summary":"...","topAction":"..."}
-- insights: 4-6 نقاط تحليلية
-- type: success=إيجابي، warning=تحذير، danger=خطر، tip=نصيحة
-- summary: جملة واحدة ملخص الأداء
-- topAction: أهم إجراء فوري واحد`,
-        messages:[{role:'user',content:`حلل هذه البيانات وقدم نصائح:\n${dataStr}`}]
-      })
-    });
-    const data = await res.json();
-    if(!res.ok) throw new Error(res.status===401 ? 'مفتاح API ناقص أو غلط — ضيفه من إعدادات Zain AI' : (data.error?.message || res.status));
-    const text = (data.content||[]).map(b=>b.text||'').join('');
-    const clean = text.replace(/```json|```/g,'').trim();
-    const parsed = JSON.parse(clean);
+    const parsed = buildSalesTips(recs);
 
     const typeStyle = {
       success:{bg:'rgba(74,222,128,.1)',border:'rgba(74,222,128,.25)',icon:'✅',color:'var(--green)'},
@@ -17868,7 +17884,7 @@ ${cityStats.map((c,i)=>`${i+1}. ${c.cityName}: مبيعات ${Number(c.totalSale
         </div>
       </div>`;
   }catch(err){
-    container.innerHTML=`<div style="color:var(--red);padding:14px;font-size:13px;">⚠️ تعذّر الاتصال بالذكاء الاصطناعي — ${err.message}</div>`;
+    container.innerHTML=`<div style="color:var(--red);padding:14px;font-size:13px;">⚠️ تعذّر إعداد النصائح — ${err.message}</div>`;
   }finally{
     if(btn){ btn.disabled=false; btn.textContent='🔄 تحديث النصائح'; }
   }
