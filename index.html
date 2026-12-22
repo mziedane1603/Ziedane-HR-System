@@ -1612,7 +1612,15 @@ input.field-ok,select.field-ok{border-color:var(--green)!important;}
       <div id="ceo-sales-trend" style="display:none;margin-top:16px;" class="card" style="padding:16px;"></div>
 
       <!-- ══ CEO AI EXECUTIVE BRIEFING ══ -->
-      <div id="ceo-ai-panel" style="margin-top:20px;">
+      <style>#dash-hero{zoom:.7;}</style>
+<div id="fleet-box" class="card" style="margin-top:20px;padding:16px;">
+<h3 style="margin:0 0 8px;">🚗 تقرير السيارات — الشهر الحالي</h3>
+<div style="display:flex;gap:8px;flex-wrap:wrap;">
+<input id="fleet-user" placeholder="مستخدم نظام السيارات" autocomplete="username">
+<input id="fleet-pass" type="password" placeholder="كلمة المرور" autocomplete="current-password">
+<button class="btn-ghost btn-sm" onclick="loadFleet()">عرض التقرير</button></div>
+<div id="fleet-out" style="margin-top:10px;"></div></div>
+<div id="ceo-ai-panel" style="margin-top:20px;">
         <div class="card" style="border-top:3px solid var(--accent);padding:18px;">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
             <div>
@@ -7646,6 +7654,49 @@ function renderCEOLayer(){
 }
 
 // ── CEO AI EXECUTIVE BRIEFING ──
+// ══ تقرير السيارات (قراءة فقط من مشروع Firebase بتاع نظام السيارات) ══
+const FLEET = { key:'AIzaSyAlgja4VrazMhzarfXZ2-XipPK6k5vXc0I', base:'https://firestore.googleapis.com/v1/projects/fleetsystem-415e0/databases/(default)/documents' };
+let _fleetToken = null;
+const fsVal = v => !v ? null : 'stringValue' in v ? v.stringValue : 'integerValue' in v ? Number(v.integerValue) : 'doubleValue' in v ? v.doubleValue : 'booleanValue' in v ? v.booleanValue : null;
+const fsDoc = d => Object.fromEntries(Object.entries(d.fields||{}).map(([k,v])=>[k,fsVal(v)]));
+async function fleetLogin(user, pass){
+  const h = (await hashPassword(user.trim().toLowerCase())).slice(0,24);
+  const u = await fetch(`${FLEET.base}/fleet_usernames/${h}?key=${FLEET.key}`);
+  if(!u.ok) throw new Error('اسم المستخدم مش موجود في نظام السيارات');
+  const r = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${FLEET.key}`,
+    {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({email:fsDoc(await u.json()).email, password:pass, returnSecureToken:true})});
+  if(!r.ok) throw new Error('كلمة المرور غلط أو الحساب موقوف');
+  return (await r.json()).idToken;
+}
+async function fleetList(col){
+  let out=[], page='';
+  do{
+    const r = await fetch(`${FLEET.base}/${col}?pageSize=300${page?'&pageToken='+encodeURIComponent(page):''}`, {headers:{Authorization:'Bearer '+_fleetToken}});
+    if(!r.ok){ _fleetToken=null; throw new Error(r.status===403?'الحساب ده ملوش صلاحية على البيانات':'تعذر القراءة '+r.status); }
+    const j = await r.json(); out = out.concat((j.documents||[]).map(fsDoc)); page = j.nextPageToken;
+  }while(page);
+  return out;
+}
+function fleetSummary(logs, exps, vehicles, month){
+  const inM = x => String(x.date||'').startsWith(month), sum = (a,k) => a.reduce((t,x)=>t+(Number(x[k])||0),0);
+  const L = logs.filter(inM), X = exps.filter(inM), km = sum(L,'distance'), cost = sum(X,'amount');
+  const rows = [...new Set([...L,...X].map(x=>x.vehicleId))].map(id=>{
+    const v = vehicles.find(v=>v.id===id), l = L.filter(x=>x.vehicleId===id), e = X.filter(x=>x.vehicleId===id);
+    return { name: v?.name || v?.plateNumber || l[0]?.vehicleName || e[0]?.vehicleName || '—', km: sum(l,'distance'), cost: sum(e,'amount') };
+  }).sort((a,b)=>b.cost-a.cost);
+  return { km, cost, perKm: km ? cost/km : 0, rows };
+}
+async function loadFleet(){
+  const out = gid('fleet-out'); out.textContent = '⟳ جاري التحميل...';
+  try{
+    if(!_fleetToken){ _fleetToken = await fleetLogin(gid('fleet-user').value, gid('fleet-pass').value); gid('fleet-pass').value=''; }
+    const [logs,exps,vehicles] = await Promise.all(['fleet_dailyLogs','fleet_expenses','fleet_vehicles'].map(fleetList));
+    const r = fleetSummary(logs, exps, vehicles, new Date().toLocaleDateString('en-CA').slice(0,7));
+    out.innerHTML = `<p><b>${fmt0(r.km)}</b> كم — مصروفات <b>${fmt2(r.cost)}</b> ج — تكلفة الكيلو <b>${fmt2(r.perKm)}</b> ج — ${vehicles.length} سيارة</p>
+      <table style="width:100%;font-size:13px;"><tr><th>السيارة</th><th>كم</th><th>المصروفات</th></tr>${r.rows.map(x=>`<tr><td>${escapeHTML(x.name)}</td><td>${fmt0(x.km)}</td><td>${fmt2(x.cost)}</td></tr>`).join('')}</table>`;
+  }catch(e){ out.textContent = '⚠️ ' + e.message; }
+}
+
 // التقرير التنفيذي بقواعد حسابية (من غير ذكاء اصطناعي)
 function buildBriefing(){
   const n=v=>Math.round(v).toLocaleString('en-US');
