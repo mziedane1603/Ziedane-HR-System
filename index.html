@@ -1614,11 +1614,12 @@ input.field-ok,select.field-ok{border-color:var(--green)!important;}
       <!-- ══ CEO AI EXECUTIVE BRIEFING ══ -->
       <style>#dash-hero{zoom:.8;}</style>
 <div id="fleet-box" class="card" style="margin-top:20px;padding:16px;">
-<h3 style="margin:0 0 8px;">🚗 تقرير السيارات — الشهر الحالي</h3>
+<h3 style="margin:0 0 8px;">🚗 تقرير السيارات </h3>
 <div style="display:flex;gap:8px;flex-wrap:wrap;">
 <input id="fleet-user" placeholder="مستخدم نظام السيارات" autocomplete="username">
 <input id="fleet-pass" type="password" placeholder="كلمة المرور" autocomplete="current-password">
-<button class="btn-ghost btn-sm" onclick="loadFleet()">عرض التقرير</button></div>
+<label>من <input id="fleet-from" type="date" onchange="renderFleet()"></label><label>إلى <input id="fleet-to" type="date" onchange="renderFleet()"></label>
+<button class="btn-ghost btn-sm" onclick="loadFleet()">عرض التقرير</button><button class="btn-ghost btn-sm" onclick="exportFleet()">📥 Excel</button></div>
 <div id="fleet-out" style="margin-top:10px;"></div></div>
 <div id="ceo-ai-panel" style="margin-top:20px;">
         <div class="card" style="border-top:3px solid var(--accent);padding:18px;">
@@ -7657,7 +7658,7 @@ function renderCEOLayer(){
 // ══ تقرير السيارات (قراءة فقط من مشروع Firebase بتاع نظام السيارات) ══
 const FLEET = { key:'AIzaSyAlgja4VrazMhzarfXZ2-XipPK6k5vXc0I', base:'https://firestore.googleapis.com/v1/projects/fleetsystem-415e0/databases/(default)/documents' };
 let _fleetToken = null;
-const fsVal = v => !v ? null : 'stringValue' in v ? v.stringValue : 'integerValue' in v ? Number(v.integerValue) : 'doubleValue' in v ? v.doubleValue : 'booleanValue' in v ? v.booleanValue : null;
+const fsVal = v => !v ? null : 'mapValue' in v ? fsDoc(v.mapValue) : 'arrayValue' in v ? (v.arrayValue.values||[]).map(fsVal) : 'integerValue' in v ? Number(v.integerValue) : 'nullValue' in v ? null : Object.values(v)[0];
 const fsDoc = d => Object.fromEntries(Object.entries(d.fields||{}).map(([k,v])=>[k,fsVal(v)]));
 async function fleetLogin(user, pass){
   const h = (await hashPassword(user.trim().toLowerCase())).slice(0,24);
@@ -7677,24 +7678,64 @@ async function fleetList(col){
   }while(page);
   return out;
 }
-function fleetSummary(logs, exps, vehicles, month){
-  const inM = x => String(x.date||'').startsWith(month), sum = (a,k) => a.reduce((t,x)=>t+(Number(x[k])||0),0);
-  const L = logs.filter(inM), X = exps.filter(inM), km = sum(L,'distance'), cost = sum(X,'amount');
-  const rows = [...new Set([...L,...X].map(x=>x.vehicleId))].map(id=>{
-    const v = vehicles.find(v=>v.id===id), l = L.filter(x=>x.vehicleId===id), e = X.filter(x=>x.vehicleId===id);
-    return { name: v?.name || v?.plateNumber || l[0]?.vehicleName || e[0]?.vehicleName || '—', km: sum(l,'distance'), cost: sum(e,'amount') };
-  }).sort((a,b)=>b.cost-a.cost);
-  return { km, cost, perKm: km ? cost/km : 0, rows };
+function fleetSummary(D, from, to){
+  const n = v => Number(v)||0, sum = (a,k) => a.reduce((t,x)=>t+n(x[k]),0);
+  const inR = x => (x.date||'')>=from && (x.date||'')<=to;
+  const L = D.dailyLogs.filter(inR), X = D.expenses.filter(inR), km = sum(L,'distance'), cost = sum(X,'amount');
+  const name = (list,id,alt) => { const v=list.find(v=>v.id===id); return v?.name || v?.plateNumber || alt || '—'; };
+  const group = keyOf => { const g={}; [...L.map(x=>[x,'km',n(x.distance)]),...X.map(x=>[x,'cost',n(x.amount)])].forEach(([x,f,val])=>{
+      const k=keyOf(x); g[k]=g[k]||{name:k,km:0,cost:0}; g[k][f]+=val; });
+    return Object.values(g).sort((a,b)=>b.cost-a.cost||b.km-a.km); };
+  const perKm = r => r.km ? (r.cost/r.km).toFixed(2) : '—';
+  const table = rows => rows.map(r=>[r.name, Math.round(r.km), r.cost.toFixed(2), perKm(r)]);
+  const head = ['الاسم','كم','المصروفات','تكلفة الكيلو'];
+  const types={}; X.forEach(x=>{ const k=x.typeName||'أخرى'; types[k]=types[k]||[k,0,0]; types[k][1]++; types[k][2]+=n(x.amount); });
+  const limit=new Date(); limit.setDate(limit.getDate()+30); const soon=limit.toLocaleDateString('en-CA');
+  const used=new Set(L.map(x=>x.vehicleId));
+  return { km, cost, count:D.vehicles.length, sections:[
+    ['🚗 حسب السيارة', head, table(group(x=>name(D.vehicles,x.vehicleId,x.vehicleName)))],
+    ['🛣️ حسب خط التوزيع', head, table(group(x=>x.lineName||'بدون خط'))],
+    ['👤 حسب السائق (الحالي للسيارة)', head, table(group(x=>name(D.drivers,D.vehicles.find(v=>v.id===x.vehicleId)?.driverId,'بدون سائق')))],
+    ['🧾 حسب نوع المصروف', ['النوع','عدد','المبلغ'], Object.values(types).sort((a,b)=>b[2]-a[2]).map(t=>[t[0],t[1],t[2].toFixed(2)])],
+    ['🛢️ تغيير الزيت في الفترة', ['التاريخ','السيارة','قراءة العداد'], L.filter(x=>x.oilChanged).map(x=>[x.date,x.vehicleName||'—',x.odometerToday])],
+    ['📄 رخص منتهية أو خلال 30 يوم', ['السيارة','تاريخ الانتهاء'], D.vehicles.filter(v=>v.licenseDate && v.licenseDate<=soon).map(v=>[v.name||v.plateNumber,v.licenseDate])],
+    ['⚠️ سيارات من غير قراءات في الفترة', ['السيارة','اللوحة'], D.vehicles.filter(v=>!used.has(v.id)).map(v=>[v.name||'—',v.plateNumber||'—'])]
+  ]};
+}
+const FLEET_KEYS = ['vehicles','drivers','dailyLogs','expenses'];
+let _fleetData = null;
+async function fleetFetchAll(){
+  const lists = await Promise.all(FLEET_KEYS.map(k=>fleetList('fleet_'+k)));
+  const D = Object.fromEntries(FLEET_KEYS.map((k,i)=>[k,lists[i]]));
+  if(!D.vehicles.length){ // الشكل القديم للتخزين
+    for(const doc of ['definitions','movements']){
+      const r = await fetch(`${FLEET.base}/fleetSystem/${doc}`, {headers:{Authorization:'Bearer '+_fleetToken}});
+      if(r.ok){ const old=fsDoc(await r.json()); FLEET_KEYS.forEach(k=>{ if(old[k]) D[k]=old[k]; }); }
+    }
+  }
+  return D;
 }
 async function loadFleet(){
   const out = gid('fleet-out'); out.textContent = '⟳ جاري التحميل...';
   try{
     if(!_fleetToken){ _fleetToken = await fleetLogin(gid('fleet-user').value, gid('fleet-pass').value); gid('fleet-pass').value=''; }
-    const [logs,exps,vehicles] = await Promise.all(['fleet_dailyLogs','fleet_expenses','fleet_vehicles'].map(fleetList));
-    const r = fleetSummary(logs, exps, vehicles, new Date().toLocaleDateString('en-CA').slice(0,7));
-    out.innerHTML = `<p><b>${fmt0(r.km)}</b> كم — مصروفات <b>${fmt2(r.cost)}</b> ج — تكلفة الكيلو <b>${fmt2(r.perKm)}</b> ج — ${vehicles.length} سيارة</p>
-      <table style="width:100%;font-size:13px;"><tr><th>السيارة</th><th>كم</th><th>المصروفات</th></tr>${r.rows.map(x=>`<tr><td>${escapeHTML(x.name)}</td><td>${fmt0(x.km)}</td><td>${fmt2(x.cost)}</td></tr>`).join('')}</table>`;
+    _fleetData = await fleetFetchAll();
+    renderFleet();
   }catch(e){ out.textContent = '⚠️ ' + e.message; }
+}
+function renderFleet(){
+  if(!_fleetData) return;
+  const out=gid('fleet-out'), r=fleetSummary(_fleetData, gid('fleet-from').value, gid('fleet-to').value);
+  if(!r.count){ out.textContent='⚠️ الدخول تم، بس مفيش سيارات في قاعدة البيانات دي. اتأكد إن ده نفس مشروع Firebase اللي نظام السيارات شغال عليه.'; return; }
+  const tr=(c,t='td')=>'<tr>'+c.map(x=>`<${t} style="padding:4px 6px;text-align:right;">${escapeHTML(x)}</${t}>`).join('')+'</tr>';
+  out.innerHTML = `<p><b>${fmt0(r.km)}</b> كم — مصروفات <b>${fmt2(r.cost)}</b> ج — تكلفة الكيلو <b>${r.km?fmt2(r.cost/r.km):'—'}</b> ج — ${r.count} سيارة</p>`
+    + r.sections.map(([title,head,rows],i)=>`<details ${i===0?'open':''}><summary style="cursor:pointer;font-weight:700;padding:6px 0;">${title} (${rows.length})</summary><div style="overflow:auto;"><table style="width:100%;font-size:13px;">${tr(head,'th')}${rows.map(x=>tr(x)).join('')}</table></div></details>`).join('');
+}
+function exportFleet(){
+  if(!_fleetData){ toast('اعرض التقرير الأول','warning'); return; }
+  const wb=XLSX.utils.book_new(), r=fleetSummary(_fleetData, gid('fleet-from').value, gid('fleet-to').value);
+  r.sections.forEach(([title,head,rows],i)=>XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([head,...rows]), (i+1)+' '+title.replace(/^\S+ /,'').slice(0,26)));
+  XLSX.writeFile(wb,'fleet-report.xlsx');
 }
 
 // التقرير التنفيذي بقواعد حسابية (من غير ذكاء اصطناعي)
@@ -9886,6 +9927,8 @@ function renderToday(){
   const page=gid('page-dashboard'); if(!page) return;
   let box=gid('today-box');
   if(!box){ box=document.createElement('div'); box.id='today-box'; box.className='card'; box.style.marginBottom='14px'; page.prepend(box); }
+  const hero=gid('dash-hero'); if(hero && hero.nextElementSibling!==box) hero.after(box);
+  if(gid('fleet-from') && !gid('fleet-from').value){ gid('fleet-from').value=dayStr().slice(0,8)+'01'; gid('fleet-to').value=dayStr(); }
   const fleet=gid('fleet-box'); if(fleet) box.after(fleet);
   const d=buildToday(), canEdit=['admin','hr'].includes(currentUser?.role);
   const row=(text,extra='')=>`<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid rgba(128,128,128,.2);font-size:13px;"><span>${text}</span>${extra}</span></div>`.replace('</span></div>','</div>');
