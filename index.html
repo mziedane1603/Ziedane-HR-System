@@ -7696,7 +7696,7 @@ async function generateCEOBriefing(){
   try{
     const res=await fetch('https://api.anthropic.com/v1/messages',{
       method:'POST',
-      headers:{'Content-Type':'application/json'},
+      headers:{'Content-Type':'application/json','x-api-key':window._nourKey||'','anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
       body:JSON.stringify({
         model:'claude-sonnet-4-6',max_tokens:1400,
         system:`أنت مستشار تنفيذي خبير (Chief People Officer + Sales Advisor) لشركة ${co.name||'أدوية'} في مصر. تحلل بيانات الشركة وتقدم تقريراً تنفيذياً للمدير التنفيذي. ردك باللغة العربية، مباشر وعملي، بصيغة JSON فقط بدون أي نص خارجه:
@@ -7705,6 +7705,7 @@ async function generateCEOBriefing(){
       })
     });
     const data=await res.json();
+    if(!res.ok) throw new Error(res.status===401 ? 'مفتاح API ناقص أو غلط — ضيفه من إعدادات Zain AI' : (data.error?.message || res.status));
     const text=(data.content||[]).map(b=>b.text||'').join('');
     const clean=text.replace(/```json|```/g,'').trim();
     const p=JSON.parse(clean);
@@ -17815,7 +17816,7 @@ ${cityStats.map((c,i)=>`${i+1}. ${c.cityName}: مبيعات ${Number(c.totalSale
   try{
     const res = await fetch('https://api.anthropic.com/v1/messages',{
       method:'POST',
-      headers:{'Content-Type':'application/json'},
+      headers:{'Content-Type':'application/json','x-api-key':window._nourKey||'','anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
       body:JSON.stringify({
         model:'claude-sonnet-4-6',
         max_tokens:1200,
@@ -17830,6 +17831,7 @@ ${cityStats.map((c,i)=>`${i+1}. ${c.cityName}: مبيعات ${Number(c.totalSale
       })
     });
     const data = await res.json();
+    if(!res.ok) throw new Error(res.status===401 ? 'مفتاح API ناقص أو غلط — ضيفه من إعدادات Zain AI' : (data.error?.message || res.status));
     const text = (data.content||[]).map(b=>b.text||'').join('');
     const clean = text.replace(/```json|```/g,'').trim();
     const parsed = JSON.parse(clean);
