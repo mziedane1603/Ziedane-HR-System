@@ -1612,7 +1612,7 @@ input.field-ok,select.field-ok{border-color:var(--green)!important;}
       <div id="ceo-sales-trend" style="display:none;margin-top:16px;" class="card" style="padding:16px;"></div>
 
       <!-- ══ CEO AI EXECUTIVE BRIEFING ══ -->
-      <style>#dash-hero{zoom:.7;}</style>
+      <style>#dash-hero{zoom:.8;}</style>
 <div id="fleet-box" class="card" style="margin-top:20px;padding:16px;">
 <h3 style="margin:0 0 8px;">🚗 تقرير السيارات — الشهر الحالي</h3>
 <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -9886,6 +9886,7 @@ function renderToday(){
   const page=gid('page-dashboard'); if(!page) return;
   let box=gid('today-box');
   if(!box){ box=document.createElement('div'); box.id='today-box'; box.className='card'; box.style.marginBottom='14px'; page.prepend(box); }
+  const fleet=gid('fleet-box'); if(fleet) box.after(fleet);
   const d=buildToday(), canEdit=['admin','hr'].includes(currentUser?.role);
   const row=(text,extra='')=>`<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid rgba(128,128,128,.2);font-size:13px;"><span>${text}</span>${extra}</span></div>`.replace('</span></div>','</div>');
   const task=t=>{ const last=(t.log||[]).slice(-1)[0];
