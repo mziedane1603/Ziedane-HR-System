@@ -6048,7 +6048,7 @@ async function fsGet(collection, docId){
 // المجموعات دي بتتعدل من أكتر من تطبيق ممكن في نفس الوقت (مدير على الموبايل، HR على الديسكتوب، إلخ)
 // فبدل ما نكتب فوق نسخة السيرفر بالكامل، بناخد أحدث نسخة، وندمج فيها بس التغييرات الحقيقية
 // اللي إحنا عملناها (إضافة/تعديل/حذف) من غير ما نلمس أي حاجة حد تاني غيّرها في نفس الوقت.
-const SYNC_MERGE_COLLECTIONS = ['attendance','loans','rewards','remoteWork','goodsEval','salesRecords','approvals'];
+const SYNC_MERGE_COLLECTIONS = ['attendance','loans','rewards','remoteWork','goodsEval','salesRecords','approvals','tasks'];
 let _syncBaseline = {};
 function snapshotSyncBaseline(){
   _syncBaseline.payroll = JSON.parse(JSON.stringify(state.payroll||{}));
@@ -6231,7 +6231,7 @@ async function saveToCloud(){
       mergeAndSavePayroll(),
       mergeAndSaveCollection('attendance'),
       mergeAndSaveCollection('loans'),
-      fsSet('zh_data','tasks',      state.tasks),
+      mergeAndSaveCollection('tasks'),
       fsSet('zh_data','evaluations',state.evaluations),
       fsSet('zh_data','recruitment',state.recruitment),
       fsSet('zh_data','courses',    state.courses),
@@ -9791,6 +9791,52 @@ function openTaskModal(id=null){
 }
 function closeTaskModal(){ gid('task-modal').style.display='none'; editingTaskId=null; }
 
+// ══ المطلوب النهارده + متابعة المهام ══
+const dayStr = (add=0) => { const d=new Date(); d.setDate(d.getDate()+add); return d.toLocaleDateString('en-CA'); };
+function buildToday(){
+  const today=dayStr(), week=dayStr(7), month=dayStr(30);
+  const open=(state.tasks||[]).filter(t=>t.status!=='done' && t.status!=='completed' && t.status!=='cancelled' && t.due)
+    .sort((a,b)=>a.due.localeCompare(b.due));
+  const emps=(state.employees||[]).filter(e=>e.status==='active');
+  const expiring=k=>emps.filter(e=>e[k] && e[k]<=month).sort((a,b)=>a[k].localeCompare(b[k]));
+  const pending=a=>(a||[]).filter(x=>x.status==='pending').length;
+  return {
+    late: open.filter(t=>t.due<today),
+    soon: open.filter(t=>t.due>=today && t.due<=week),
+    contracts: expiring('contractEnd'),
+    medical: expiring('medCardExpiry').filter(e=>e.med),
+    approvals: pending(state.approvals), attendance: pending(state.attendance)
+  };
+}
+function renderToday(){
+  const page=gid('page-dashboard'); if(!page) return;
+  let box=gid('today-box');
+  if(!box){ box=document.createElement('div'); box.id='today-box'; box.className='card'; box.style.marginBottom='14px'; page.prepend(box); }
+  const d=buildToday(), canEdit=['admin','hr'].includes(currentUser?.role);
+  const row=(text,extra='')=>`<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid rgba(128,128,128,.2);font-size:13px;"><span>${text}</span>${extra}</span></div>`.replace('</span></div>','</div>');
+  const task=t=>{ const last=(t.log||[]).slice(-1)[0];
+    return row(`<b>${escapeHTML(t.title)}</b> — ${escapeHTML(empName(t.empCode))} — ${escapeHTML(t.due)}${last?`<br><small>آخر متابعة ${escapeHTML(last.date)}: ${escapeHTML(last.text)}</small>`:''}`,
+      canEdit?`<span><button class="btn-ghost btn-sm" data-id="${escapeHTML(t.id)}" onclick="followTask(this.dataset.id)">📝 متابعة</button> <button class="btn-ghost btn-sm" data-id="${escapeHTML(t.id)}" onclick="finishTask(this.dataset.id)">✅ تم</button></span>`:''); };
+  const sec=(title,items)=> items.length?`<h4 style="margin:12px 0 4px;">${title} (${items.length})</h4>${items.slice(0,8).join('')}`:'';
+  const who=k=>e=>row(`${escapeHTML(e.name)} — ${escapeHTML(e[k])}`);
+  const html = sec('🔴 مهام متأخرة',d.late.map(task)) + sec('🟡 مهام خلال 7 أيام',d.soon.map(task))
+    + sec('📄 عقود منتهية أو قربت',d.contracts.map(who('contractEnd'))) + sec('🏥 كروت تأمين منتهية أو قربت',d.medical.map(who('medCardExpiry')))
+    + (d.approvals?row(`⏳ موافقات مستنية: <b>${d.approvals}</b>`):'') + (d.attendance?row(`⏳ طلبات حضور وإجازات مستنية: <b>${d.attendance}</b>`):'');
+  box.innerHTML='<h3 style="margin:0;">📌 المطلوب النهارده</h3>'+(html||'<p>مفيش حاجة متأخرة أو مستنية 👌</p>');
+}
+function followTask(id){
+  const t=state.tasks.find(x=>String(x.id)===id); if(!t) return;
+  const text=(prompt('اكتب المتابعة:')||'').trim(); if(!text) return;
+  t.log=[...(t.log||[]),{date:dayStr(),by:currentUser?.name||'',text}];
+  save(); renderToday();
+}
+function finishTask(id){
+  const t=state.tasks.find(x=>String(x.id)===id); if(!t || !confirm('المهمة خلصت؟')) return;
+  t.status='done'; t.progress=100; t.doneAt=dayStr(); save(); renderToday();
+}
+const _renderDashboard = renderDashboard;
+renderDashboard = function(){ _renderDashboard.apply(this,arguments); renderToday(); };
+
 function saveTask(){
   const empCode = parseInt(gid('tk-emp')?.value)||0;
   if(!empCode){ toast('اختر موظفاً','warning'); return; }
@@ -9806,6 +9852,7 @@ function saveTask(){
     progress: parseInt(gid('tk-progress')?.value)||0,
     notes:    gid('tk-notes')?.value||'',
     createdAt: editingTaskId ? state.tasks.find(x=>x.id===editingTaskId)?.createdAt : new Date().toISOString(),
+    log: state.tasks.find(x=>x.id===editingTaskId)?.log || [],
   };
   if(editingTaskId){
     const idx=state.tasks.findIndex(x=>x.id===editingTaskId);
