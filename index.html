@@ -1787,7 +1787,7 @@ input.field-ok,select.field-ok{border-color:var(--green)!important;}
           </div>
           <div class="field">
             <label>نسبة تأمين الشركة %</label>
-            <input id="co-ins-co" type="number" placeholder="19" value="19" step="0.1"/>
+            <input id="co-ins-co" type="number" placeholder="18.75" value="18.75" step="0.01"/>
           </div>
           <div class="field">
             <label>الحد الأقصى لأيام العمل عن بُعد شهرياً</label>
@@ -6051,15 +6051,40 @@ async function fsGet(collection, docId){
 const SYNC_MERGE_COLLECTIONS = ['attendance','loans','rewards','remoteWork','goodsEval','salesRecords','approvals'];
 let _syncBaseline = {};
 function snapshotSyncBaseline(){
-  SYNC_MERGE_COLLECTIONS.forEach(k=>{
+  _syncBaseline.payroll = JSON.parse(JSON.stringify(state.payroll||{}));
+  [...SYNC_MERGE_COLLECTIONS,'employees'].forEach(k=>{
     _syncBaseline[k] = JSON.parse(JSON.stringify(state[k]||[]));
   });
+}
+// دمج كشوف المرتبات: كل شهر لوحده، وكل موظف جوه الشهر لوحده
+async function mergeAndSavePayroll(){
+  const server = (await fsGet('zh_data','payroll')) || {};
+  const base = _syncBaseline.payroll || {}, local = state.payroll || {};
+  const out = {...server};
+  for(const m of new Set([...Object.keys(base), ...Object.keys(local)])){
+    if(!local[m]){ if(base[m]) delete out[m]; continue; }
+    out[m] = mergeRows(server[m]||[], base[m]||[], local[m], 'empCode');
+  }
+  await fsSet('zh_data','payroll',out);
+  state.payroll = out;
+  _syncBaseline.payroll = JSON.parse(JSON.stringify(out));
+}
+// نطبّق على نسخة السيرفر اللي إحنا غيرناه بس (إضافة/تعديل/حذف)
+function mergeRows(server, baseline, local, keyField){
+  const kf = r => String(r[keyField]);
+  const before = new Map(baseline.map(r=>[kf(r), JSON.stringify(r)]));
+  const mine = new Set(local.map(kf));
+  const changed = new Map(local.filter(r=>before.get(kf(r))!==JSON.stringify(r)).map(r=>[kf(r),r]));
+  const out = server.filter(r=>mine.has(kf(r)) || !before.has(kf(r))).map(r=>changed.get(kf(r))||r);
+  const have = new Set(out.map(kf));
+  changed.forEach((r,k)=>{ if(!have.has(k)) out.push(r); });
+  return out;
 }
 // key: اسم المجموعة. keyField: اسم الحقل اللي بيحدد هوية السجل بشكل فريد (id عادةً، إلا goodsEval بيستخدم name)
 async function mergeAndSaveCollection(key, keyField='id'){
   let serverArr;
   try{ serverArr = (await fsGet('zh_data', key)) || []; }
-  catch(e){ serverArr = null; } // لو فشلت القراءة، نكمل بالكتابة العادية بدل ما نوقف الحفظ كله
+  catch(e){ throw e; } // لو القراءة فشلت منكتبش فوق السيرفر، والحفظ يتعاد بعدين
   const local = state[key]||[];
   if(!Array.isArray(serverArr)){
     await fsSet('zh_data', key, local);
@@ -6098,7 +6123,7 @@ window.addEventListener('offline', ()=>{ _isOnline=false; showSaveIndicator(0,'o
 // STATE
 // ══════════════════════════════════════════════════════════
 const state = {
-  company: { name:'Ziedane HR', activity:'', address:'', reg:'', tax:'', year:2026, vacation:21, insEmpPct:11, insCoPct:19, logo:'', remoteLimit:8 },
+  company: { name:'Ziedane HR', activity:'', address:'', reg:'', tax:'', year:2026, vacation:21, insEmpPct:11, insCoPct:18.75, logo:'', remoteLimit:8 },
   departments: [],
   employees: [],
   payroll: {},
@@ -6202,8 +6227,8 @@ async function saveToCloud(){
     await Promise.all([
       fsSet('zh_data','company',    state.company),
       fsSet('zh_data','departments',state.departments),
-      fsSet('zh_data','employees',  state.employees),
-      fsSet('zh_data','payroll',    {...state.payroll}),
+      mergeAndSaveCollection('employees','code'),
+      mergeAndSavePayroll(),
       mergeAndSaveCollection('attendance'),
       mergeAndSaveCollection('loans'),
       fsSet('zh_data','tasks',      state.tasks),
@@ -6726,12 +6751,26 @@ function legalVacationDays(yearsOfService) {
 }
 
 // سقف وعاء التأمينات — يُحدَّث سنوياً بقرار وزاري (2024/2025)
-const INS_CEILING_MIN = 2700;
-const INS_CEILING_MAX = 11800;
-
-function calcInsuranceCorrect(basic, empPct, coPct){
-  const cappedBase = Math.min(Math.max(basic, INS_CEILING_MIN), INS_CEILING_MAX);
+// حدود أجر الاشتراك التأميني حسب سنة سريانها
+const INS_LIMITS = { 2025:{min:2300,max:14500}, 2026:{min:2700,max:16700}, 2027:{min:3200,max:19300} };
+// period = 'YYYY-MM' (لو فاضي: الشهر الحالي)
+function calcInsuranceCorrect(basic, empPct, coPct, period){
+  const now = new Date();
+  const year = Number(String(period||'').slice(0,4)) || now.getFullYear();
+  const lim = INS_LIMITS[Math.min(Math.max(year,2025),2027)];
+  if(year >= 2027){ if(empPct <= 11) empPct += 0.5; if(coPct <= 19) coPct += 0.5; }
+  const cappedBase = Math.min(Math.max(basic, lim.min), lim.max);
   return { insEmp: Math.round(cappedBase*(empPct/100)), insCo: Math.round(cappedBase*(coPct/100)), cappedBase };
+}
+// تحديث تأمينات الصفوف المنسوخة على أرقام الشهر الجديد
+function reinsureRows(rows, period){
+  const co = state.company;
+  return rows.map(p=>{
+    const e = state.employees.find(x=>x.code==p.empCode);
+    if(!e || !e.ins) return p;
+    const i = calcInsuranceCorrect(e.basic||0, co.insEmpPct||11, co.insCoPct||18.75, period);
+    return {...p, insEmp:i.insEmp, insCo:i.insCo};
+  });
 }
 
 // ── NAV ───────────────────────────────────────────────────
@@ -7748,7 +7787,7 @@ function renderSetup(){
   const co=state.company;
   sv('co-name',co.name); sv('co-activity',co.activity); sv('co-address',co.address);
   sv('co-reg',co.reg); sv('co-tax',co.tax); sv('co-year',co.year||2026);
-  sv('co-vacation',co.vacation||21); sv('co-ins-emp',co.insEmpPct||11); sv('co-ins-co',co.insCoPct||19);
+  sv('co-vacation',co.vacation||21); sv('co-ins-emp',co.insEmpPct||11); sv('co-ins-co',co.insCoPct||18.75);
   sv('co-remote-limit', co.remoteLimit!==undefined ? co.remoteLimit : 8);
   if(co.logo){
     gid('logo-preview').src=co.logo;
@@ -7848,7 +7887,7 @@ function saveCompany(){
     name:gid('co-name').value||'Ziedane HR', activity:gid('co-activity').value,
     address:gid('co-address').value, reg:gid('co-reg').value, tax:gid('co-tax').value,
     year:parseInt(gid('co-year').value)||2026, vacation:parseInt(gid('co-vacation').value)||21,
-    insEmpPct:parseFloat(gid('co-ins-emp').value)||11, insCoPct:parseFloat(gid('co-ins-co').value)||19,
+    insEmpPct:parseFloat(gid('co-ins-emp').value)||11, insCoPct:parseFloat(gid('co-ins-co').value)||18.75,
     remoteLimit:parseInt(gid('co-remote-limit')?.value)||8,
   });
   save(); updateBranding(); populateMonthSelects();
@@ -9961,12 +10000,12 @@ function createPayrollMonth(){
   if(src==='copy'){
     const from=gid('prm-copy-from').value;
     // FIX #5: clear monthly-variable fields including commission & quarter when copying
-    state.payroll[key]=(state.payroll[from]||[]).map(p=>({...p,absent:0,late:0,penalty:0,stamp:0,loan:0,commission:0,commKasb:0,quarter:0,qKasb:0,overtime:0}));
+    state.payroll[key]=reinsureRows((state.payroll[from]||[]).map(p=>({...p,absent:0,late:0,penalty:0,stamp:0,loan:0,commission:0,commKasb:0,quarter:0,qKasb:0,overtime:0})), key);
   } else if(src==='employees'){
     const co=state.company;
     state.payroll[key]=state.employees.filter(e=>e.status==='active').map(e=>{
       // استخدام سقف وعاء التأمين الصحيح (م. قانون التأمين الاجتماعي)
-      const ins = e.ins ? calcInsuranceCorrect(e.basic||0, co.insEmpPct||11, co.insCoPct||19) : {insEmp:0, insCo:0};
+      const ins = e.ins ? calcInsuranceCorrect(e.basic||0, co.insEmpPct||11, co.insCoPct||18.75, key) : {insEmp:0, insCo:0};
       const total=(e.basic||0)+(e.comp||0)+(e.jobA||0)+(e.other||0)+(e.rep||0)+(e.extra||0);
       return {empCode:e.code,basic:e.basic||0,comp:e.comp||0,jobA:e.jobA||0,other:e.other||0,rep:e.rep||0,extra:e.extra||0,total,kasb:0,insEmp:ins.insEmp,insCo:ins.insCo,absent:0,late:0,penalty:0,stamp:0,loan:0,badlat:0,commission:0,commKasb:0,quarter:0,qKasb:0,overtime:0};
     });
@@ -10000,7 +10039,7 @@ function copyPayrollMonth(){
   const to=prompt('انسخ إلى شهر (مثال: 2026-04):','');
   if(!to) return;
   if(state.payroll[to]&&!confirm('الشهر موجود — تريد استبداله؟')) return;
-  state.payroll[to]=(state.payroll[cur]||[]).map(p=>({...p,absent:0,late:0,penalty:0,stamp:0,loan:0}));
+  state.payroll[to]=reinsureRows((state.payroll[cur]||[]).map(p=>({...p,absent:0,late:0,penalty:0,stamp:0,loan:0})), to);
   save(); populateMonthSelects(); gid('pr-month').value=to; renderPayroll();
   alert(`✅ تم النسخ: ${monthLabel(cur)} ← ${monthLabel(to)}`);
 }
@@ -12818,7 +12857,8 @@ const TAX_BRACKETS = [
   { min: 55000,   max: 70000,  rate: 0.15,  label: 'الثانية' },
   { min: 70000,   max: 200000, rate: 0.20,  label: 'الثالثة' },
   { min: 200000,  max: 400000, rate: 0.225, label: 'الرابعة' },
-  { min: 400000,  max: Infinity, rate: 0.25, label: 'الخامسة' },
+  { min: 400000,  max: 1200000, rate: 0.25, label: 'الخامسة' },
+  { min: 1200000, max: Infinity, rate: 0.275, label: 'السادسة' },
 ];
 const PERSONAL_EXEMPTION = 20000; // إعفاء شخصي سنوي
 
@@ -12827,7 +12867,13 @@ function calcTaxForIncome(annualNet) {
   const taxableIncome = Math.max(0, annualNet - PERSONAL_EXEMPTION);
   let totalTax = 0;
   const breakdown = [];
-  for (const b of TAX_BRACKETS) {
+    // إلغاء الشرائح الأقل تدريجيًا للدخول العالية: [أكبر من, أول كام جنيه, بنسبة]
+  const tier = [[1200000,1200000,0.25],[900000,400000,0.225],[800000,200000,0.20],[700000,70000,0.15],[600000,55000,0.10]].find(t=>taxableIncome>t[0]);
+  const brackets = !tier ? TAX_BRACKETS : [
+    {min:0, max:tier[1], rate:tier[2], label:'شريحة مجمّعة'},
+    ...TAX_BRACKETS.filter(b=>b.max>tier[1]).map(b=>({...b, min:Math.max(b.min,tier[1])}))
+  ];
+  for (const b of brackets) {
     if (taxableIncome <= b.min) break;
     const portion = Math.min(taxableIncome, b.max) - b.min;
     const tax = portion * b.rate;
@@ -13102,7 +13148,7 @@ function renderTaxEmpTable() {
     // الوعاء = (الأساسي + البدلات + متوسط العمولات + متوسط الكوارترات + أوفرتايم - التأمين) × 12
     const monthlyIncome = monthlyFixed + avgComm + avgQuar + avgOvt;
     // التأمين يُحسب على الأساسي فقط مع مراعاة السقف (م. قانون التأمينات)
-    const insCalc = e.ins ? calcInsuranceCorrect(e.basic||0, co.insEmpPct||11, co.insCoPct||19) : {insEmp:0};
+    const insCalc = e.ins ? calcInsuranceCorrect(e.basic||0, co.insEmpPct||11, co.insCoPct||18.75) : {insEmp:0};
     const annualNet = (monthlyIncome - insCalc.insEmp) * 12;
     const { taxableIncome, totalTax } = calcTaxForIncome(annualNet);
     const monthlyTax = totalTax / 12;
@@ -13170,7 +13216,7 @@ const exportTaxExcelFromState = function() {
     const avgQuar2       = empPay2.length ? empPay2.reduce((s,p)=>s+(p.quarter||0)+(p.qKasb||0),0)/empPay2.length : 0;
     const avgOvt2        = empPay2.length ? empPay2.reduce((s,p)=>s+(p.overtime||0),0)/empPay2.length : 0;
     const monthlyIncome  = monthlyFixed2 + avgComm2 + avgQuar2 + avgOvt2;
-    const insCalc = e.ins ? calcInsuranceCorrect(e.basic||0, co2.insEmpPct||11, co2.insCoPct||19) : {insEmp:0};
+    const insCalc = e.ins ? calcInsuranceCorrect(e.basic||0, co2.insEmpPct||11, co2.insCoPct||18.75) : {insEmp:0};
     const annualNet = (monthlyIncome - insCalc.insEmp) * 12;
     const { taxableIncome, totalTax } = calcTaxForIncome(annualNet);
     const monthlyTax = totalTax / 12;
@@ -15458,7 +15504,7 @@ function renderEmpReport() {
   tbody.innerHTML = emps.map(function(e, i) {
     const d = state.departments.find(function(x){ return x.id === e.deptId; });
     const gross = (e.basic||0)+(e.comp||0)+(e.jobA||0)+(e.other||0)+(e.rep||0)+(e.extra||0);
-    const insEmp = e.ins ? Math.round((e.basic||0) * (co.insEmpPct||11) / 100) : 0;
+    const insEmp = e.ins ? calcInsuranceCorrect(e.basic||0, co.insEmpPct||11, co.insCoPct||18.75).insEmp : 0;
     totalBasicF += (e.basic||0);
     totalGrossF += gross;
     totalInsF   += insEmp;
@@ -15504,7 +15550,7 @@ function exportEmpReport() {
     .map(function(e, i) {
       const d = state.departments.find(function(x){ return x.id===e.deptId; });
       const gross = (e.basic||0)+(e.comp||0)+(e.jobA||0)+(e.other||0)+(e.rep||0)+(e.extra||0);
-      const insEmp = e.ins ? Math.round((e.basic||0)*(co.insEmpPct||11)/100) : 0;
+      const insEmp = e.ins ? calcInsuranceCorrect(e.basic||0, co.insEmpPct||11, co.insCoPct||18.75).insEmp : 0;
       return {
         'م': i+1, 'الكود': e.code, 'الاسم': e.name,
         'القسم': d?d.name:'—', 'الوظيفة': e.job||'—',
