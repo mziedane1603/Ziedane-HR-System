@@ -1617,7 +1617,7 @@ input.field-ok,select.field-ok{border-color:var(--green)!important;}
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
             <div>
               <div style="font-size:15px;font-weight:800;color:var(--ink);">🤖 التقرير التنفيذي الذكي</div>
-              <div style="font-size:11px;color:var(--ink3);margin-top:2px;">تحليل AI لكل بيانات الشركة — مخصص للمدير التنفيذي</div>
+              <div style="font-size:11px;color:var(--ink3);margin-top:2px;">ملخص تلقائي لبيانات الشركة — مخصص للمدير التنفيذي</div>
             </div>
             <button onclick="generateCEOBriefing()" id="ceo-brief-btn" class="btn-primary" style="font-size:13px;">✨ حلل الشركة الآن</button>
           </div>
@@ -7646,6 +7646,43 @@ function renderCEOLayer(){
 }
 
 // ── CEO AI EXECUTIVE BRIEFING ──
+// التقرير التنفيذي بقواعد حسابية (من غير ذكاء اصطناعي)
+function buildBriefing(){
+  const n=v=>Math.round(v).toLocaleString('en-US');
+  const emps=activeEmps(), d=buildToday();
+  const months=Object.keys(state.payroll||{}).filter(m=>(state.payroll[m]||[]).length).sort();
+  const cur=months[months.length-1], prev=months[months.length-2];
+  const net=m=>(state.payroll[m]||[]).reduce((t,p)=>t+calcPrRow(p).netIncome,0);
+  const absent=(state.attendance||[]).filter(a=>a.month===cur&&a.type==='absent'&&a.status==='approved').reduce((t,a)=>t+(a.days||1),0);
+  const loans=(state.loans||[]).filter(l=>l.status==='active').reduce((t,l)=>t+(Number(l.remaining)||0),0);
+  const sales=(state.salesRecords||[]).filter(r=>r.month===cur&&r.period==='branch');
+  const act=sales.reduce((t,r)=>t+(Number(r.salesActual)||0),0), tgt=sales.reduce((t,r)=>t+(Number(r.salesTarget)||0),0);
+  const kpi=[], actions=[], risks=[];
+  const k=(name,value,status,insight)=>kpi.push({kpi:name,value,status,insight});
+  const todo=(action,impact,timeline)=>actions.push({action,impact,timeline});
+  const risk=(title,severity,mitigation)=>risks.push({title,severity,mitigation});
+  k('الموظفين النشطين',emps.length,'green','حسب ملفات الموظفين');
+  if(cur){
+    const change=prev&&net(prev)?(net(cur)-net(prev))/net(prev)*100:null;
+    k('صافي المرتبات',n(net(cur)),change>10?'yellow':'green',monthLabel(cur)+(change===null?'':` — ${change>=0?'+':''}${change.toFixed(1)}% عن الكشف السابق`));
+    const rate=emps.length?absent/emps.length:0;
+    k('أيام الغياب',absent,rate>1?'red':rate>0.5?'yellow':'green',`بمعدل ${rate.toFixed(1)} يوم للموظف`);
+    if(rate>0.5) todo('مراجعة أسباب الغياب مع مديري الأقسام','تقليل الأيام الضايعة','خلال أسبوع');
+  }
+  if(tgt){
+    const p=act/tgt*100;
+    k('تحقيق هدف المبيعات',p.toFixed(1)+'%',p>=100?'green':p>=70?'yellow':'red',`${n(act)} من ${n(tgt)}`);
+    if(p<70) risk('المبيعات أقل من 70% من الهدف','high','مراجعة خطة المدن الأضعف');
+  }
+  k('رصيد السلف',n(loans),'yellow','المتبقي على السلف النشطة');
+  if(d.late.length){ todo(`متابعة ${d.late.length} مهمة متأخرة`,'منع تراكم الشغل','النهارده'); risk('مهام متأخرة','medium','متابعة كل مسؤول وتحديد ميعاد جديد'); }
+  if(d.approvals+d.attendance) todo(`البت في ${d.approvals+d.attendance} طلب مستني`,'المرتبات والأرصدة تطلع مظبوطة','قبل قفل الشهر');
+  if(d.contracts.length){ todo(`مراجعة ${d.contracts.length} عقد منتهي أو قرب`,'تجنب مشاكل قانونية','خلال أسبوع'); risk('عقود محتاجة تجديد','high','تجديد أو إنهاء العقد كتابةً'); }
+  if(d.medical.length) todo(`تجديد ${d.medical.length} كارت تأمين طبي`,'استمرار التغطية','خلال الشهر');
+  return {executive_summary:`${emps.length} موظف نشط، و${d.late.length} مهمة متأخرة، و${d.approvals+d.attendance} طلب مستني.`,
+    kpi_status:kpi, immediate_actions:actions, opportunities:[], risks, ceo_message:''};
+}
+
 async function generateCEOBriefing(){
   if(!requireRole('admin')) return;
   const btn=gid('ceo-brief-btn'),out=gid('ceo-briefing-output');
@@ -7694,21 +7731,7 @@ async function generateCEOBriefing(){
 إنجاز المهام: ${totalT>0?((doneT/totalT)*100).toFixed(0):0}% (${overdueT} متأخرة)`;
 
   try{
-    const res=await fetch('https://api.anthropic.com/v1/messages',{
-      method:'POST',
-      headers:{'Content-Type':'application/json','x-api-key':window._nourKey||'','anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
-      body:JSON.stringify({
-        model:'claude-sonnet-4-6',max_tokens:1400,
-        system:`أنت مستشار تنفيذي خبير (Chief People Officer + Sales Advisor) لشركة ${co.name||'أدوية'} في مصر. تحلل بيانات الشركة وتقدم تقريراً تنفيذياً للمدير التنفيذي. ردك باللغة العربية، مباشر وعملي، بصيغة JSON فقط بدون أي نص خارجه:
-{"executive_summary":"جملتان تلخصان وضع الشركة","kpi_status":[{"kpi":"...","value":"...","status":"green|yellow|red","insight":"..."}],"immediate_actions":[{"priority":1,"action":"...","impact":"...","timeline":"خلال 24 ساعة|هذا الأسبوع|هذا الشهر"}],"opportunities":[{"title":"...","desc":"..."}],"risks":[{"title":"...","severity":"high|medium","mitigation":"..."}],"ceo_message":"رسالة شخصية من المستشار للمدير التنفيذي"}`,
-        messages:[{role:'user',content:`حلل هذه البيانات وقدم التقرير التنفيذي:\n${dataStr}`}]
-      })
-    });
-    const data=await res.json();
-    if(!res.ok) throw new Error(res.status===401 ? 'مفتاح API ناقص أو غلط — ضيفه من إعدادات Zain AI' : (data.error?.message || res.status));
-    const text=(data.content||[]).map(b=>b.text||'').join('');
-    const clean=text.replace(/```json|```/g,'').trim();
-    const p=JSON.parse(clean);
+    const p=buildBriefing();
 
     const statusColor={green:'var(--green)',yellow:'var(--amber)',red:'var(--red)'};
     const statusBg={green:'rgba(74,222,128,.08)',yellow:'rgba(251,191,36,.08)',red:'rgba(248,113,113,.08)'};
@@ -7775,7 +7798,7 @@ async function generateCEOBriefing(){
           <div style="font-size:13px;color:var(--ink);line-height:1.7;">${p.ceo_message}</div>
         </div>
       </div>`:''}
-      <div style="text-align:left;font-size:10px;color:var(--ink4);margin-top:10px;">تم التحليل بواسطة AI — ${new Date().toLocaleString('ar-EG')}</div>`;
+      <div style="text-align:left;font-size:10px;color:var(--ink4);margin-top:10px;">تم الحساب من بيانات النظام — ${new Date().toLocaleString('ar-EG')}</div>`;
   }catch(err){
     out.innerHTML=`<div style="color:var(--red);padding:14px;font-size:13px;">⚠️ تعذّر الاتصال: ${err.message}</div>`;
   }finally{
