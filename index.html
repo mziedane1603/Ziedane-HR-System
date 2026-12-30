@@ -1355,6 +1355,7 @@ input.field-ok,select.field-ok{border-color:var(--green)!important;}
         </button>
         <div class="tn-subnav" id="subnav-payroll">
           <button class="tn-sub" data-page="payroll"      data-roles="admin,finance"      onclick="nav(this)">💰 كشف الرواتب</button>
+<button class="tn-sub" data-page="commissions" data-roles="admin,finance" onclick="nav(this)">💵 العمولات</button>
           <button class="tn-sub" data-page="slips"        data-roles="admin,hr,finance"   onclick="nav(this)">📄 القسائم</button>
           <button class="tn-sub" data-page="att-report"   data-roles="admin,hr,finance"   onclick="nav(this)">⏱️ التأخيرات</button>
           <button class="tn-sub" data-page="ins-report"   data-roles="admin,hr,finance"   onclick="nav(this)">🏥 التأمين</button>
@@ -2098,7 +2099,14 @@ input.field-ok,select.field-ok{border-color:var(--green)!important;}
     </div>
 
     <!-- ── PAYROLL ── -->
-    <div id="page-payroll" class="page">
+    <div id="page-commissions" class="page">
+<div class="card" style="padding:16px;">
+<h3 style="margin:0 0 8px;">💵 العمولات</h3>
+<div style="display:flex;gap:8px;flex-wrap:wrap;"><input type="month" id="cm-month" onchange="renderCommissions()">
+<input id="cm-search" placeholder="بحث بالاسم أو الكود" oninput="renderCommissions()">
+<button class="btn-ghost btn-sm" onclick="exportCommissions()">📥 Excel</button></div>
+<div id="cm-out" style="margin-top:10px;overflow:auto;"></div></div></div>
+<div id="page-payroll" class="page">
 
   <!-- ══ PAYROLL TABS ══ -->
   <div style="display:flex;align-items:center;gap:4px;border-bottom:2px solid var(--line);margin-bottom:20px;">
@@ -2116,6 +2124,7 @@ input.field-ok,select.field-ok{border-color:var(--green)!important;}
         <select id="pr-month" onchange="renderPayroll()" style="width:110px;padding:7px 10px;border-radius:var(--r);border:1.5px solid var(--line2);font-family:'Tajawal',sans-serif;font-size:13px;background:var(--surface);Tajawal',sans-serif;font-size:13px;"></select>
         <button class="btn-primary" onclick="openAddPayrollMonth()">+ شهر جديد</button>
         <button class="btn-ghost" onclick="openImportPayrollModal()">📥 استيراد Excel</button>
+<button class="btn-ghost btn-sm" onclick="syncSalariesNow()">🔄 تحديث رواتب الموظفين من آخر كشف</button>
         <button class="btn-green" onclick="exportPayrollExcel()">📤 تصدير Excel</button>
         <button class="btn-ghost" onclick="copyPayrollMonth()">📋 نسخ لشهر</button>
         <button class="btn-ghost" onclick="printPayroll()">🖨 طباعة</button>
@@ -6496,9 +6505,9 @@ function _getAppSecret(){
 }
 
 const ROLES = {
-  admin:   {label:'مدير',  cls:'role-admin',   pages:['dashboard','setup','departments','users','employees','tasks','attendance','loans','evaluation','recruitment','training','org','rewards','remote','payroll','slips','att-report','ins-report','reports','annual-report','annual-bonus','tax-calc','gratuity','emp-report','perf-report','labor-law','contracts','job-tasks','salary-trend','edit-history','loan-schedule','med-insurance','approvals','emp-goals','sales-report','goods-eval','exit-interview','kpi-advanced','succession','hr-calendar','notifications-center','benefits']},
+  admin:   {label:'مدير',  cls:'role-admin',   pages:['dashboard','setup','departments','users','employees','tasks','attendance','loans','evaluation','recruitment','training','org','rewards','remote','payroll','commissions','slips','att-report','ins-report','reports','annual-report','annual-bonus','tax-calc','gratuity','emp-report','perf-report','labor-law','contracts','job-tasks','salary-trend','edit-history','loan-schedule','med-insurance','approvals','emp-goals','sales-report','goods-eval','exit-interview','kpi-advanced','succession','hr-calendar','notifications-center','benefits']},
   hr:      {label:'HR',    cls:'role-hr',      pages:['dashboard','employees','tasks','attendance','loans','evaluation','recruitment','training','org','rewards','remote','slips','att-report','ins-report','tax-calc','gratuity','emp-report','perf-report','labor-law','contracts','job-tasks','loan-schedule','med-insurance','approvals','emp-goals','sales-report','goods-eval','exit-interview','kpi-advanced','succession','hr-calendar','notifications-center','benefits']},
-  finance: {label:'مالية', cls:'role-finance', pages:['dashboard','payroll','slips','att-report','ins-report','reports','annual-report','annual-bonus','loans','rewards','tax-calc','gratuity','emp-report','perf-report','labor-law','salary-trend','loan-schedule','approvals','emp-goals','sales-report','goods-eval','kpi-advanced','hr-calendar','notifications-center','benefits']},
+  finance: {label:'مالية', cls:'role-finance', pages:['dashboard','payroll','commissions','slips','att-report','ins-report','reports','annual-report','annual-bonus','loans','rewards','tax-calc','gratuity','emp-report','perf-report','labor-law','salary-trend','loan-schedule','approvals','emp-goals','sales-report','goods-eval','kpi-advanced','hr-calendar','notifications-center','benefits']},
 };
 let currentUser = null;
 
@@ -6771,14 +6780,16 @@ function calcInsuranceCorrect(basic, empPct, coPct, period){
   const cappedBase = Math.min(Math.max(basic, lim.min), lim.max);
   return { insEmp: Math.round(cappedBase*(empPct/100)), insCo: Math.round(cappedBase*(coPct/100)), cappedBase };
 }
-// تحديث تأمينات الصفوف المنسوخة على أرقام الشهر الجديد
+// من 2027 التأمينات وكسب العمل بالمعادلات، وكشوف 2026 وقبلها بتفضل زي ما هي
 function reinsureRows(rows, period){
+  if(String(period) < '2027-01') return rows;
   const co = state.company;
   return rows.map(p=>{
     const e = state.employees.find(x=>x.code==p.empCode);
-    if(!e || !e.ins) return p;
-    const i = calcInsuranceCorrect(e.basic||0, co.insEmpPct||11, co.insCoPct||18.75, period);
-    return {...p, insEmp:i.insEmp, insCo:i.insCo};
+    const i = e && e.ins ? calcInsuranceCorrect(p.basic||0, co.insEmpPct||11, co.insCoPct||18.75, period) : {insEmp:0, insCo:0};
+    const gross = ['basic','comp','jobA','other','rep','extra'].reduce((t,k)=>t+(Number(p[k])||0),0);
+    const kasb = Math.round(calcTaxForIncome(Math.max(0,(gross-i.insEmp)*12)).totalTax/12*100)/100;
+    return {...p, insEmp:i.insEmp, insCo:i.insCo, kasb};
   });
 }
 
@@ -6822,7 +6833,7 @@ function nav(btn){
   const mainEl = document.querySelector('.main');
   if(mainEl) mainEl.scrollTop = 0;
   window.scrollTo(0,0);
-  const renders={dashboard:() => { renderDashboard(); try{renderKPI();}catch(e){} switchUTab('dash', document.getElementById('utab-dash')); },departments:renderDepts,employees:renderEmps,tasks:renderTasks,attendance:renderAttendance,loans:renderLoansHub,evaluation:renderEvalHub,recruitment:renderRecruitment,training:renderTraining,org:renderOrg,payroll:renderPayroll,slips:renderSlips,'att-report':renderAttHub,'ins-report':renderInsReport,reports:renderReports,setup:renderSetup,users:renderUsers,'annual-report':renderAnnualReport,'tax-calc':renderTaxCalc,'gratuity':renderGratuity,'rewards':renderRewards,'emp-report':renderEmpReport,'perf-report':renderPerfHub,remote:renderRemote,'labor-law':()=>{},'contracts':renderContracts,'job-tasks':renderJobTasks,'salary-trend':renderSalaryHub,'edit-history':renderAuditLog,'loan-schedule':renderLoanSchedule,'approvals':renderApprovals,'emp-goals':renderGoals,'med-insurance':renderMedInsurance,'sales-report':renderSalesReport,'exit-interview':renderExitInterview,'kpi-advanced':renderKPIAdvanced,'succession':renderSuccession,'hr-calendar':renderHRCalendar,'notifications-center':renderNotificationsCenter,'benefits':renderBenefits,'annual-bonus':renderAnnualBonus,'goods-eval':()=>{ if(typeof renderGoodsPage==='function') renderGoodsPage(); }};
+  const renders={dashboard:() => { renderDashboard(); try{renderKPI();}catch(e){} switchUTab('dash', document.getElementById('utab-dash')); },departments:renderDepts,employees:renderEmps,tasks:renderTasks,commissions:renderCommissions,attendance:renderAttendance,loans:renderLoansHub,evaluation:renderEvalHub,recruitment:renderRecruitment,training:renderTraining,org:renderOrg,payroll:renderPayroll,slips:renderSlips,'att-report':renderAttHub,'ins-report':renderInsReport,reports:renderReports,setup:renderSetup,users:renderUsers,'annual-report':renderAnnualReport,'tax-calc':renderTaxCalc,'gratuity':renderGratuity,'rewards':renderRewards,'emp-report':renderEmpReport,'perf-report':renderPerfHub,remote:renderRemote,'labor-law':()=>{},'contracts':renderContracts,'job-tasks':renderJobTasks,'salary-trend':renderSalaryHub,'edit-history':renderAuditLog,'loan-schedule':renderLoanSchedule,'approvals':renderApprovals,'emp-goals':renderGoals,'med-insurance':renderMedInsurance,'sales-report':renderSalesReport,'exit-interview':renderExitInterview,'kpi-advanced':renderKPIAdvanced,'succession':renderSuccession,'hr-calendar':renderHRCalendar,'notifications-center':renderNotificationsCenter,'benefits':renderBenefits,'annual-bonus':renderAnnualBonus,'goods-eval':()=>{ if(typeof renderGoodsPage==='function') renderGoodsPage(); }};
   renders[pg]?.();
   if(typeof _presenceUpdatePage==='function') _presenceUpdatePage();
 }
@@ -9479,7 +9490,7 @@ function openUserModal(idx=null){
   const defaultPages = u?.pages || (ROLES[u?.role||'hr']?.pages||ROLES.hr.pages);
 
   // بناء checkboxes الصفحات
-  const ALL_PAGES_DEF = [{id:'dashboard',label:'لوحة التحكم',group:'عام'},{id:'setup',label:'الشركة',group:'إعدادات'},{id:'departments',label:'الأقسام',group:'إعدادات'},{id:'users',label:'المستخدمون',group:'إعدادات'},{id:'employees',label:'الموظفون',group:'موارد بشرية'},{id:'emp-goals',label:'الأهداف',group:'موارد بشرية'},{id:'tasks',label:'المهام',group:'موارد بشرية'},{id:'attendance',label:'الحضور',group:'موارد بشرية'},{id:'loans',label:'السلف',group:'موارد بشرية'},{id:'evaluation',label:'التقييم',group:'موارد بشرية'},{id:'recruitment',label:'التوظيف',group:'موارد بشرية'},{id:'training',label:'التدريب',group:'موارد بشرية'},{id:'org',label:'الهيكل',group:'موارد بشرية'},{id:'rewards',label:'المكافآت',group:'موارد بشرية'},{id:'remote',label:'عن بُعد',group:'موارد بشرية'},{id:'med-insurance',label:'التأمين الطبي',group:'موارد بشرية'},{id:'approvals',label:'الموافقات',group:'موارد بشرية'},{id:'contracts',label:'العقود',group:'موارد بشرية'},{id:'job-tasks',label:'المهام الوظيفية',group:'موارد بشرية'},{id:'payroll',label:'الرواتب',group:'مالية'},{id:'slips',label:'القسائم',group:'مالية'},{id:'att-report',label:'التأخيرات',group:'مالية'},{id:'ins-report',label:'التأمين',group:'مالية'},{id:'reports',label:'التقارير',group:'مالية'},{id:'annual-report',label:'السنوي',group:'مالية'},{id:'tax-calc',label:'الضريبة',group:'مالية'},{id:'salary-trend',label:'رواتب تراكمي',group:'مالية'},{id:'loan-schedule',label:'جدول الأقساط',group:'مالية'},{id:'emp-report',label:'تق. الموظفين',group:'تقارير'},{id:'perf-report',label:'تق. الأداء',group:'تقارير'},{id:'sales-report',label:'المبيعات',group:'تقارير'},{id:'edit-history',label:'سجل التعديلات',group:'تقارير'},{id:'labor-law',label:'قانون العمل',group:'مرجعي'}];
+  const ALL_PAGES_DEF = [{id:'dashboard',label:'لوحة التحكم',group:'عام'},{id:'setup',label:'الشركة',group:'إعدادات'},{id:'departments',label:'الأقسام',group:'إعدادات'},{id:'users',label:'المستخدمون',group:'إعدادات'},{id:'employees',label:'الموظفون',group:'موارد بشرية'},{id:'emp-goals',label:'الأهداف',group:'موارد بشرية'},{id:'tasks',label:'المهام',group:'موارد بشرية'},{id:'attendance',label:'الحضور',group:'موارد بشرية'},{id:'loans',label:'السلف',group:'موارد بشرية'},{id:'evaluation',label:'التقييم',group:'موارد بشرية'},{id:'recruitment',label:'التوظيف',group:'موارد بشرية'},{id:'training',label:'التدريب',group:'موارد بشرية'},{id:'org',label:'الهيكل',group:'موارد بشرية'},{id:'rewards',label:'المكافآت',group:'موارد بشرية'},{id:'remote',label:'عن بُعد',group:'موارد بشرية'},{id:'med-insurance',label:'التأمين الطبي',group:'موارد بشرية'},{id:'approvals',label:'الموافقات',group:'موارد بشرية'},{id:'contracts',label:'العقود',group:'موارد بشرية'},{id:'job-tasks',label:'المهام الوظيفية',group:'موارد بشرية'},{id:'commissions',label:'العمولات',group:'الرواتب'},{id:'payroll',label:'الرواتب',group:'مالية'},{id:'slips',label:'القسائم',group:'مالية'},{id:'att-report',label:'التأخيرات',group:'مالية'},{id:'ins-report',label:'التأمين',group:'مالية'},{id:'reports',label:'التقارير',group:'مالية'},{id:'annual-report',label:'السنوي',group:'مالية'},{id:'tax-calc',label:'الضريبة',group:'مالية'},{id:'salary-trend',label:'رواتب تراكمي',group:'مالية'},{id:'loan-schedule',label:'جدول الأقساط',group:'مالية'},{id:'emp-report',label:'تق. الموظفين',group:'تقارير'},{id:'perf-report',label:'تق. الأداء',group:'تقارير'},{id:'sales-report',label:'المبيعات',group:'تقارير'},{id:'edit-history',label:'سجل التعديلات',group:'تقارير'},{id:'labor-law',label:'قانون العمل',group:'مرجعي'}];
   const groups = {};
   ALL_PAGES_DEF.forEach(p=>{ if(!groups[p.group]) groups[p.group]=[]; groups[p.group].push(p); });
 
@@ -9542,7 +9553,7 @@ function _uPagesSelectAll(val){
 }
 function _uPagesSelectGroup(group, val){
   // نحدد التبويبات حسب الـ group
-  const ALL_PAGES_DEF = [{id:'dashboard',label:'لوحة التحكم',group:'عام'},{id:'setup',label:'الشركة',group:'إعدادات'},{id:'departments',label:'الأقسام',group:'إعدادات'},{id:'users',label:'المستخدمون',group:'إعدادات'},{id:'employees',label:'الموظفون',group:'موارد بشرية'},{id:'emp-goals',label:'الأهداف',group:'موارد بشرية'},{id:'tasks',label:'المهام',group:'موارد بشرية'},{id:'attendance',label:'الحضور',group:'موارد بشرية'},{id:'loans',label:'السلف',group:'موارد بشرية'},{id:'evaluation',label:'التقييم',group:'موارد بشرية'},{id:'recruitment',label:'التوظيف',group:'موارد بشرية'},{id:'training',label:'التدريب',group:'موارد بشرية'},{id:'org',label:'الهيكل',group:'موارد بشرية'},{id:'rewards',label:'المكافآت',group:'موارد بشرية'},{id:'remote',label:'عن بُعد',group:'موارد بشرية'},{id:'med-insurance',label:'التأمين الطبي',group:'موارد بشرية'},{id:'approvals',label:'الموافقات',group:'موارد بشرية'},{id:'contracts',label:'العقود',group:'موارد بشرية'},{id:'job-tasks',label:'المهام الوظيفية',group:'موارد بشرية'},{id:'payroll',label:'الرواتب',group:'مالية'},{id:'slips',label:'القسائم',group:'مالية'},{id:'att-report',label:'التأخيرات',group:'مالية'},{id:'ins-report',label:'التأمين',group:'مالية'},{id:'reports',label:'التقارير',group:'مالية'},{id:'annual-report',label:'السنوي',group:'مالية'},{id:'tax-calc',label:'الضريبة',group:'مالية'},{id:'salary-trend',label:'رواتب تراكمي',group:'مالية'},{id:'loan-schedule',label:'جدول الأقساط',group:'مالية'},{id:'emp-report',label:'تق. الموظفين',group:'تقارير'},{id:'perf-report',label:'تق. الأداء',group:'تقارير'},{id:'sales-report',label:'المبيعات',group:'تقارير'},{id:'edit-history',label:'سجل التعديلات',group:'تقارير'},{id:'labor-law',label:'قانون العمل',group:'مرجعي'}];
+  const ALL_PAGES_DEF = [{id:'dashboard',label:'لوحة التحكم',group:'عام'},{id:'setup',label:'الشركة',group:'إعدادات'},{id:'departments',label:'الأقسام',group:'إعدادات'},{id:'users',label:'المستخدمون',group:'إعدادات'},{id:'employees',label:'الموظفون',group:'موارد بشرية'},{id:'emp-goals',label:'الأهداف',group:'موارد بشرية'},{id:'tasks',label:'المهام',group:'موارد بشرية'},{id:'attendance',label:'الحضور',group:'موارد بشرية'},{id:'loans',label:'السلف',group:'موارد بشرية'},{id:'evaluation',label:'التقييم',group:'موارد بشرية'},{id:'recruitment',label:'التوظيف',group:'موارد بشرية'},{id:'training',label:'التدريب',group:'موارد بشرية'},{id:'org',label:'الهيكل',group:'موارد بشرية'},{id:'rewards',label:'المكافآت',group:'موارد بشرية'},{id:'remote',label:'عن بُعد',group:'موارد بشرية'},{id:'med-insurance',label:'التأمين الطبي',group:'موارد بشرية'},{id:'approvals',label:'الموافقات',group:'موارد بشرية'},{id:'contracts',label:'العقود',group:'موارد بشرية'},{id:'job-tasks',label:'المهام الوظيفية',group:'موارد بشرية'},{id:'commissions',label:'العمولات',group:'الرواتب'},{id:'payroll',label:'الرواتب',group:'مالية'},{id:'slips',label:'القسائم',group:'مالية'},{id:'att-report',label:'التأخيرات',group:'مالية'},{id:'ins-report',label:'التأمين',group:'مالية'},{id:'reports',label:'التقارير',group:'مالية'},{id:'annual-report',label:'السنوي',group:'مالية'},{id:'tax-calc',label:'الضريبة',group:'مالية'},{id:'salary-trend',label:'رواتب تراكمي',group:'مالية'},{id:'loan-schedule',label:'جدول الأقساط',group:'مالية'},{id:'emp-report',label:'تق. الموظفين',group:'تقارير'},{id:'perf-report',label:'تق. الأداء',group:'تقارير'},{id:'sales-report',label:'المبيعات',group:'تقارير'},{id:'edit-history',label:'سجل التعديلات',group:'تقارير'},{id:'labor-law',label:'قانون العمل',group:'مرجعي'}];
   const groupPages = ALL_PAGES_DEF.filter(p=>p.group===group).map(p=>p.id);
   groupPages.forEach(pid=>{
     const chk=gid('uchk-'+pid);
@@ -10066,6 +10077,41 @@ function calcPrRow(p){
   return {...p, total, deduct, mustahaq, net, commNet, qNet, netIncome:net+commNet+qNet+(p.overtime||0)};
 }
 
+// ══ تبويب العمولات (بيقرأ ويكتب في كشف المرتبات نفسه) ══
+const CM_FIELDS=['commission','commKasb','quarter','qKasb'];
+const CM_HEAD=['الكود','الاسم','العمولة','خصم العمولة','ربع سنوية','خصم الربع','صافي العمولات'];
+const cmNet = p => (Number(p.commission)||0)-(Number(p.commKasb)||0)+(Number(p.quarter)||0)-(Number(p.qKasb)||0);
+const cmName = p => (state.employees||[]).find(e=>e.code==p.empCode)?.name || p.name || '';
+function cmRows(){
+  if(!gid('cm-month').value) gid('cm-month').value=Object.keys(state.payroll||{}).sort().pop()||dayStr().slice(0,7);
+  const q=(gid('cm-search').value||'').trim().toLowerCase();
+  return (state.payroll[gid('cm-month').value]||[]).filter(p=>!q||(cmName(p)+' '+p.empCode).toLowerCase().includes(q));
+}
+function renderCommissions(){
+  const rows=cmRows(), out=gid('cm-out'), m=gid('cm-month').value;
+  if(!(state.payroll[m]||[]).length){ out.innerHTML='<p>مفيش كشف مرتبات للشهر ده. اعمله الأول من صفحة كشف الرواتب.</p>'; return; }
+  const total=a=>a.reduce((t,p)=>t+cmNet(p),0);
+  const prevKey=Object.keys(state.payroll).filter(k=>k<m).sort().pop();
+  const all=state.payroll[m], prev=prevKey?total(state.payroll[prevKey]):0;
+  const diff=prev?` — ${((total(all)-prev)/prev*100).toFixed(1)}% عن ${prevKey}`:'';
+  const td=x=>`<td style="padding:4px 6px;text-align:right;">${x}</td>`;
+  out.innerHTML=`<p>إجمالي صافي العمولات: <b>${fmt2(total(all))}</b> ج — ${all.filter(p=>cmNet(p)>0).length} موظف${diff}</p>
+  <table style="width:100%;font-size:13px;"><tr>${CM_HEAD.map(h=>`<th style="text-align:right;">${h}</th>`).join('')}</tr>
+  ${rows.map(p=>`<tr>${td(escapeHTML(p.empCode))}${td(escapeHTML(cmName(p)))}${CM_FIELDS.map(k=>td(`<input type="number" step="0.01" style="width:100px;" value="${Number(p[k])||0}" data-code="${escapeHTML(p.empCode)}" data-field="${k}" onchange="setCommission(this)">`)).join('')}${td('<b>'+fmt2(cmNet(p))+'</b>')}</tr>`).join('')}</table>`;
+}
+function setCommission(el){
+  const p=(state.payroll[gid('cm-month').value]||[]).find(x=>String(x.empCode)===el.dataset.code);
+  if(!p || !['admin','finance'].includes(currentUser?.role)) return;
+  p[el.dataset.field]=parseFloat(el.value)||0;
+  save(); renderCommissions(); toast('✅ اتحفظ','success');
+}
+function exportCommissions(){
+  const data=cmRows().map(p=>[p.empCode,cmName(p),...CM_FIELDS.map(k=>Number(p[k])||0),cmNet(p)]);
+  const wb=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([CM_HEAD,...data]),'العمولات');
+  XLSX.writeFile(wb,'commissions-'+gid('cm-month').value+'.xlsx');
+}
+
 function renderPayroll(){
   // Sync bonus tab month selector with payroll month
   const bnM = gid('bn-month');
@@ -10176,6 +10222,7 @@ function createPayrollMonth(){
       return {empCode:e.code,basic:e.basic||0,comp:e.comp||0,jobA:e.jobA||0,other:e.other||0,rep:e.rep||0,extra:e.extra||0,total,kasb:0,insEmp:ins.insEmp,insCo:ins.insCo,absent:0,late:0,penalty:0,stamp:0,loan:0,badlat:0,commission:0,commKasb:0,quarter:0,qKasb:0,overtime:0};
     });
   } else { state.payroll[key]=[]; }
+  state.payroll[key]=reinsureRows(state.payroll[key], key);
   save(); closePrMonthModal(); populateMonthSelects(); gid('pr-month').value=key; renderPayroll();
   alert(`✅ تم إنشاء كشف ${monthLabel(key)}`);
 }
@@ -10395,9 +10442,47 @@ function _pf(row,...keys){ // parse float with multiple fallback keys
   return 0;
 }
 
+// ══ تكويد الموظفين الجدد وتحديث الرواتب من آخر كشف ══
+const normName = x => String(x||'').trim().replace(/[أإآ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').replace(/\s+/g,' ');
+const rowCode = r => parseInt(r['الكود']||r['كود']||r['ID']||r['Employee ID']||0)||0;
+function codeImportRows(rows){
+  const added=[]; let next=Math.max(0,...state.employees.map(e=>Number(e.code)||0),...rows.map(rowCode));
+  rows.forEach(r=>{
+    const name=String(r['الاسم']||'').trim();
+    let code=rowCode(r);
+    if(!name || /^(ال)?[إا]جمالي/.test(name)) return;
+    let e=state.employees.find(x=>code ? x.code==code : normName(x.name)===normName(name));
+    if(!e){
+      if(!code) code=++next;
+      e={id:'emp_'+Date.now()+'_'+code, code, name, status:'active', ins:Number(r['تأمين عامل'])>0, job:r['الوظيفة']||'', pay:r['جهة القبض']||'',
+         deptId:(state.departments.find(d=>normName(d.name)===normName(r['القسم']))||{}).id||''};
+      state.employees.push(e); added.push(`${code} - ${name}`);
+    }
+    r['الكود']=e.code;
+  });
+  return added;
+}
+function syncSalariesFrom(key){
+  const latest=Object.keys(state.payroll).filter(k=>(state.payroll[k]||[]).length).sort().pop();
+  if(key!==latest) return 0;
+  let n=0;
+  state.payroll[key].forEach(p=>{
+    const e=state.employees.find(x=>x.code==p.empCode);
+    if(!e || !(p.basic>0)) return;
+    const F=['basic','comp','jobA','other','rep','extra'];
+    if(F.some(k=>(Number(e[k])||0)!==(Number(p[k])||0))){ F.forEach(k=>e[k]=Number(p[k])||0); n++; }
+  });
+  return n;
+}
+function syncSalariesNow(){
+  const key=Object.keys(state.payroll).filter(k=>(state.payroll[k]||[]).length).sort().pop();
+  if(!key || !confirm('تحديث الراتب والبدلات في ملفات الموظفين من كشف '+monthLabel(key)+'؟')) return;
+  const n=syncSalariesFrom(key); save(); toast(`✅ اتحدث ${n} موظف`,'success');
+}
 function confirmPrImport(){
   const y=gid('pri-year').value,m=gid('pri-month').value,key=`${y}-${m}`;
-  const rows=_prImportData.map(r=>{
+  const added=codeImportRows(_prImportData);
+const rows=_prImportData.map(r=>{
     const code=parseInt(r['الكود']||r['كود']||r['ID']||r['Employee ID']||0);
     if(!code) return null;
     const commission  = _pf(r,'العمولة الإجمالية','العمولة','عمولة','Commission');
@@ -10436,15 +10521,16 @@ function confirmPrImport(){
     };
   }).filter(Boolean);
   if(!rows.length){alert('لا توجد بيانات صحيحة — تأكد من وجود عمود "الكود"');return;}
-  state.payroll[key]=rows;
+  state.payroll[key]=reinsureRows(rows, key);
   state.importedMonths.add(key);
+const updated=syncSalariesFrom(key);
   save();
   closePrImport();
   populateMonthSelects();
   gid('pr-month').value=key;
   renderPayroll();
   const withComm=rows.filter(r=>r.commission>0).length;
-  alert(`✅ تم استيراد كشف ${monthLabel(key)}\n👥 ${rows.length} موظف\n💰 ${withComm} موظف لديهم عمولات`);
+  alert(`✅ تم استيراد كشف ${monthLabel(key)}\n👥 ${rows.length} موظف\n💰 ${withComm} موظف لديهم عمولات\n🔄 اتحدث راتب ${updated} موظف${added.length?'\n🆕 اتضافوا:\n'+added.join('\n'):''}`);
 }
 function navToSlip(code,month){
   // Navigate to slips page
