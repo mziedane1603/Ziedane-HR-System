@@ -10479,7 +10479,9 @@ function syncSalariesNow(){
   if(!key || !confirm('تحديث الراتب والبدلات في ملفات الموظفين من كشف '+monthLabel(key)+'؟')) return;
   const n=syncSalariesFrom(key); save(); toast(`✅ اتحدث ${n} موظف`,'success');
 }
-function confirmPrImport(){
+async function confirmPrImport(){
+// لازم المزامنة تخلص الأول، وإلا الحفظ السحابي بيتلغي والقايمة القديمة ترجع
+if(_isOnline && !window._initialSyncDone) await syncFromCloud();
   const y=gid('pri-year').value,m=gid('pri-month').value,key=`${y}-${m}`;
   const added=codeImportRows(_prImportData);
 const rows=_prImportData.map(r=>{
@@ -10530,7 +10532,17 @@ const updated=syncSalariesFrom(key);
   gid('pr-month').value=key;
   renderPayroll();
   const withComm=rows.filter(r=>r.commission>0).length;
-  alert(`✅ تم استيراد كشف ${monthLabel(key)}\n👥 ${rows.length} موظف\n💰 ${withComm} موظف لديهم عمولات\n🔄 اتحدث راتب ${updated} موظف${added.length?'\n🆕 اتضافوا:\n'+added.join('\n'):''}`);
+  let cloud='⚠️ متحفظش على السحابة (مفيش اتصال أو المزامنة فشلت). متقفلش الصفحة وصوّر الرسالة دي.';
+if(_isOnline && window._initialSyncDone){
+  clearTimeout(_cloudSaveTimer);
+  await saveToCloud();
+  try{
+    const server=(await fsGet('zh_data','employees'))||[];
+    const missing=rows.map(r=>r.empCode).filter(c=>!server.some(e=>e.code==c));
+    cloud=missing.length ? '⚠️ أكواد موصلتش السحابة: '+missing.join('، ') : '☁️ اتأكدنا: كل أكواد الكشف محفوظة على السحابة';
+  }catch(e){ cloud='⚠️ تعذر التأكد من السحابة: '+(e.message||e); }
+}
+alert(`✅ تم استيراد كشف ${monthLabel(key)}\n👥 ${rows.length} موظف\n💰 ${withComm} موظف لديهم عمولات\n🔄 اتحدث راتب ${updated} موظف${added.length?'\n🆕 اتضافوا:\n'+added.join('\n'):''}\n${cloud}`);
 }
 function navToSlip(code,month){
   // Navigate to slips page
